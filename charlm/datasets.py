@@ -2,6 +2,8 @@
 
     tinystories       ~2.7M short stories in simple English, written by GPT-4 (TinyStoriesV2, ~2.2 GB).
                       A small model learns to write coherent stories from it, far beyond what 1 MB allows
+    wikitext2         ~600 Wikipedia articles (WikiText-2's training text, ~10 MB): modern factual English.
+                      Rare words are <unk>, as in the benchmark
     shakespeare       the complete works of Shakespeare from Project Gutenberg (~5.4 MB, 5x data/input.txt)
     tiny_shakespeare  the 1 MB excerpt that data/input.txt holds, the default corpus
     files             your own .txt files (--files), joined into one
@@ -23,6 +25,9 @@ SOURCES = {
     'tinystories': {
         'url': 'https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main/TinyStoriesV2-GPT4-train.txt',
         'out': 'data/tinystories.txt'},
+    'wikitext2': {
+        'url': 'https://raw.githubusercontent.com/pytorch/examples/main/word_language_model/data/wikitext-2/train.txt',
+        'out': 'data/wikitext2.txt', 'wikitext': True},
     'shakespeare': {'url': 'https://www.gutenberg.org/cache/epub/100/pg100.txt', 'out': 'data/shakespeare.txt',
                     'gutenberg': True},
     'tiny_shakespeare': {
@@ -54,6 +59,17 @@ def normalize(text):
         text = unicodedata.normalize('NFKD', text.translate(REPLACEMENTS)).replace(FRACTION_SLASH, '/')
         text = text.encode('ascii', 'ignore').decode('ascii')
     return text.translate(CONTROL)
+
+
+def join_wikitext(text):
+    """ WikiText puts spaces around punctuation ("role @-@ playing game , lit . the end") and at the start of
+    every line; this joins it back into ordinary text ("role-playing game, lit. the end") """
+    text = re.sub(r" @([-,.])@ ", r"\1", text)  # 1 @,@ 000 -> 1,000
+    text = re.sub(r" ([,.;:!?)\]%])", r"\1", text)  # game , -> game,
+    text = re.sub(r"([(\[$]) ", r"\1", text)  # ( lit -> (lit
+    text = re.sub(r"(?<=\w) '(?=\w)", "'", text)  # don 't -> don't, it 's -> it's
+    text = re.sub(r'" ([^"\n]*?) "', r'"\1"', text)  # " quoted " -> "quoted"
+    return re.sub(r"^ | +$", "", text, flags=re.M)
 
 
 class _Writer:
@@ -94,10 +110,12 @@ def _blocks(stream, block_chars=1 << 23):
         yield ''.join(lines)
 
 
-def _clean_blocks(stream, gutenberg=False):
+def _clean_blocks(stream, gutenberg=False, wikitext=False):
     """ normalized text blocks; for a Project Gutenberg book, only the text between its START and END markers """
     started = not gutenberg
     for block in _blocks(stream):
+        if wikitext:
+            block = join_wikitext(block)
         if gutenberg:
             if not started:
                 match = re.search(r'^\*\*\* ?START OF (THE|THIS) PROJECT GUTENBERG.*$', block, re.M)
@@ -121,11 +139,11 @@ def _open_url(url, timeout=60):
     return urllib.request.urlopen(request, timeout=timeout)
 
 
-def _read_url(url, writer, gutenberg):
+def _read_url(url, writer, **source):
     """ stream a download into writer; raises if the connection ended before the whole file arrived """
     with _open_url(url) as response:
         stream = io.TextIOWrapper(response, encoding='utf-8', errors='replace')
-        _copy(stream, writer, gutenberg)
+        _copy(stream, writer, **source)
         if not writer.full:
             stream.read()  # the rest (e.g. a Gutenberg license), so the size check below sees the whole download
             missing = getattr(response, 'length', None)  # bytes the server announced but never sent
@@ -133,9 +151,9 @@ def _read_url(url, writer, gutenberg):
                 raise IOError(f"the download of {url} ended early ({missing:,} bytes missing); try again")
 
 
-def _copy(stream, writer, gutenberg=False):
+def _copy(stream, writer, **source):
     start = time.time()
-    for block in _clean_blocks(stream, gutenberg):
+    for block in _clean_blocks(stream, **source):
         before = writer.chars
         writer.write(block)
         if writer.chars // 100_000_000 > before // 100_000_000:
@@ -181,7 +199,7 @@ def prepare(source, out=None, files=(), url=None, max_chars=None, force=False):
             writer = _Writer(f, max_chars)
             if source != 'files':
                 print(f"reading {url}")
-                _read_url(url, writer, spec.get('gutenberg', False))
+                _read_url(url, writer, gutenberg=spec.get('gutenberg', False), wikitext=spec.get('wikitext', False))
             for path in files:
                 print(f"reading {path}")
                 writer.blank_line()

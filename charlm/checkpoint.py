@@ -4,8 +4,8 @@ import os
 
 import torch
 
-from .model import CharTransformerLanguageModel, ModelConfig
-from .tokenizer import CharTokenizer
+from .model import ModelConfig, Transformer
+from .tokenizer import tokenizer_from_dict
 
 
 def atomic_save(obj, path):
@@ -33,10 +33,10 @@ def load_checkpoint(path, device='cpu', dropout=None):
     config = ModelConfig(**ckpt['model_config'])
     if dropout is not None:
         config.dropout = dropout
-    model = CharTransformerLanguageModel(config)
+    model = Transformer(config)
     model.load_state_dict(ckpt['state_dict'])
     model.to(device)
-    tokenizer = CharTokenizer.from_dict(ckpt['tokenizer'])
+    tokenizer = tokenizer_from_dict(ckpt['tokenizer'])
     assert tokenizer.vocab_size == config.vocab_size, f"{path}: the tokenizer and the model disagree on the vocabulary"
     return model, tokenizer, ckpt['meta']
 

@@ -5,18 +5,20 @@ import os
 import pytest
 import torch
 
-from charlm import (MATH_TASKS, REASONING_TOKENS, VERIFIABLE_TASKS, CharTokenizer, CharTransformerLanguageModel,
-                    DPOConfig, GRPOConfig, ModelConfig, PretrainConfig, SFTConfig, TaskSuite, answer_of, dpo,
-                    encode_chat_example, format_response, grpo, load_checkpoint, load_config, pretrain,
-                    sample_replies, save_checkpoint, score, sft, split_reply)
+from charlm import (MATH_TASKS, REASONING_TOKENS, VERIFIABLE_TASKS, BPETokenizer, CharTokenizer,
+                    CharTransformerLanguageModel, DPOConfig, FinetuneConfig, GRPOConfig, ModelConfig, PretrainConfig,
+                    SFTConfig, TaskSuite, Transformer, answer_of, dpo, encode_chat_example, finetune,
+                    format_response, grpo, load_checkpoint, load_config, pretrain, sample_replies, save_checkpoint,
+                    score, sft, split_reply, train_tokenizer)
 from charlm.cli import main as cli_main
 from charlm.data import read_jsonl
 from charlm.dpo import dpo_loss
 from charlm.grpo import group_advantages, grpo_loss
 from charlm.model import CausalSelfAttention
 from charlm.reasoning import add_trace, div_trace, mul_trace, sub_trace
+from charlm.results import compare, format_table, text_loss
 from charlm.tasks import eval_tasks
-from charlm.tokenizer import END_THINK, THINK
+from charlm.tokenizer import END_THINK, THINK, WORDS, tokenizer_from_dict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORPUS = os.path.join(ROOT, 'data', 'input.txt')
@@ -138,26 +140,30 @@ def test_tasks_are_correct_and_split():
     assert all(e.task == 'speak' for e in suite.sample(3, ['speak']))
 
 
-@pytest.mark.parametrize('stage', ['pretrain', 'sft', 'dpo', 'grpo'])
+@pytest.mark.parametrize('stage', ['pretrain', 'finetune', 'sft', 'dpo', 'grpo'])
 def test_resumed_run_matches_uninterrupted_run(stage, tmp_path, monkeypatch):
     """ interrupt a run at step 5, resume it, and check it ends exactly like a run that was never interrupted """
     import importlib
     import json
-    module = importlib.import_module(f'charlm.{stage}')  # the module, not the function of the same name
+    run = getattr(importlib.import_module(f'charlm.{stage}'), stage)
+    # the module that holds the stage's training loop (finetune runs the loop in pretrain.py)
+    module = importlib.import_module('charlm.pretrain' if stage == 'finetune' else f'charlm.{stage}')
     corpus = tmp_path / 'corpus.txt'
     corpus.write_text(open(CORPUS).read()[:200_000])
     common = ['device=cpu', 'max_iters=8', 'eval_interval=3']
     tiny = ['model.n_embd=16', 'model.n_head=2', 'model.n_layer=1', 'model.block_size=64', 'batch_size=4',
             'eval_iters=2', 'sample_tokens=0', f'data_path={corpus}']
-    finetune = [f'corpus_path={corpus}', 'eval_per_task=1', f'init_from={tmp_path / "base.pt"}']
+    from_base = [f'init_from={tmp_path / "base.pt"}']
+    tasks = from_base + [f'corpus_path={corpus}', 'eval_per_task=1']
     if stage != 'pretrain':
         pretrain(load_config(PretrainConfig, None, tiny + [f'out_path={tmp_path / "base.pt"}', 'max_iters=2']))
     options = {'pretrain': tiny + ['patience=0'],
-               'sft': finetune + ['n_train=32', 'n_val=8', 'batch_size=4', 'patience=0'],
-               'dpo': finetune + ['n_pairs=12', 'batch_size=4'],
-               'grpo': finetune + ['batch_size=2', 'group_size=3', 'max_new_tokens=6']}[stage]
-    config_cls = {'pretrain': PretrainConfig, 'sft': SFTConfig, 'dpo': DPOConfig, 'grpo': GRPOConfig}[stage]
-    run = getattr(module, stage)
+               'finetune': from_base + [o for o in tiny if not o.startswith('model.')] + ['patience=0'],
+               'sft': tasks + ['n_train=32', 'n_val=8', 'batch_size=4', 'patience=0'],
+               'dpo': tasks + ['n_pairs=12', 'batch_size=4'],
+               'grpo': tasks + ['batch_size=2', 'group_size=3', 'max_new_tokens=6']}[stage]
+    config_cls = {'pretrain': PretrainConfig, 'finetune': FinetuneConfig, 'sft': SFTConfig, 'dpo': DPOConfig,
+                  'grpo': GRPOConfig}[stage]
 
     def config(name, resume=False):
         return load_config(config_cls, None, common + options + [f'out_path={tmp_path / name}.pt',
@@ -430,7 +436,7 @@ def test_state_from_before_a_new_option_still_resumes(tmp_path):
 
 
 def test_data_files_directories_and_fast_encoding(tmp_path):
-    from charlm.data import encode_text_bytes, expand_paths, read_text_bytes, text_chars
+    from charlm.data import encode_text_bytes, expand_paths, read_text_bytes, text_chunks
     (tmp_path / 'b.txt').write_bytes(b'second file\r\nwith CRLF\r\n')
     (tmp_path / 'a.txt').write_text('first file\n' * 50)
     (tmp_path / 'notes.json').write_text('{}')
@@ -440,7 +446,9 @@ def test_data_files_directories_and_fast_encoding(tmp_path):
         expand_paths(str(tmp_path / 'missing.txt'))
     tok = CharTokenizer()
     buf = read_text_bytes(str(tmp_path / 'b.txt'))
-    assert bytes(buf) == b'second file\nwith CRLF\n' and text_chars(buf) == set('second filewthCRLF\n')
+    assert bytes(buf) == b'second file\nwith CRLF\n'
+    assert list(text_chunks(buf, size=15)) == ['second file\n', 'with CRLF\n']  # pieces end at line breaks
+    assert ''.join(text_chunks(bytearray('né' * 9, 'utf-8'), size=4)) == 'né' * 9  # and never inside a character
     ids = encode_text_bytes(tok, buf)
     assert ids.dtype == torch.uint8 and ids.tolist() == tok.encode(buf.decode(), allow_special=False)
     unicode = bytearray('café\n'.encode())
@@ -717,3 +725,169 @@ def test_word_problems_can_be_evaluated_in_any_phrasing(tmp_path, capsys):
     out = capsys.readouterr().out
     first = TaskSuite(text, eval_phrasing=1).eval_set(2, ['word'])[0]
     assert repr(first.prompt) in out and repr(TaskSuite(text).eval_set(2, ['word'])[0].prompt) not in out
+
+
+# --- tokenizers, fine-tuning on new text, comparing models -----------------------------------------------------
+
+def test_bpe_learns_the_most_frequent_pairs(capsys):
+    # "ab" occurs 4 times, then " ab" 3 times; after those two merges no pair is left that occurs twice
+    tok = BPETokenizer.train(['ab ab ab abc'], vocab_size=270)
+    assert tok.merges == [(ord('a'), ord('b')), (ord(' '), 256)] and tok.vocab[257] == b' ab'
+    assert 'only supports 262 bpe tokens' in capsys.readouterr().out
+    assert tok.kind == 'bpe' and tok.vocab_size == 262
+    assert tok.encode('ab abc') == [256, 257, ord('c')] and tok.decode([256, 257, ord('c')]) == 'ab abc'
+    # the special tokens come after the bytes and the merges
+    assert [tok.pad_id, tok.user_id, tok.assistant_id, tok.end_id] == [258, 259, 260, 261]
+    with pytest.raises(ValueError, match='too small'):
+        BPETokenizer.train(['ab'], vocab_size=100)
+
+
+def test_bpe_and_byte_tokenizers_round_trip_any_text():
+    text = open(CORPUS).read()[:50_000]
+    for tricky in (text, 'naïve café ☕ 你好\n\ttabs,  spaces   and... punctuation!?', ' ', ''):
+        assert ''.join(WORDS.findall(tricky)) == tricky  # the pieces bpe works on always join back into the text
+    bpe, byte = train_tokenizer('bpe', [text], 400), train_tokenizer('byte', [text])
+    assert (bpe.kind, bpe.vocab_size, byte.kind, byte.vocab_size) == ('bpe', 400, 'byte', 260)
+    assert len(bpe.encode_text(text)) < 0.7 * len(text) and len(byte.encode_text(text)) == len(text)
+    for tok in (bpe, byte):
+        for sample in (text, 'naïve café ☕ 你好\n\ttabs'):  # also characters the tokenizer was not trained on
+            assert tok.decode(tok.encode_text(sample)) == sample
+        ids = tok.encode('<|user|>hi<|assistant|>')
+        assert ids[0] == tok.user_id and ids[-1] == tok.assistant_id and len(ids) <= 4
+        assert tok.decode(ids) == '<|user|>hi<|assistant|>' and tok.decode(ids, skip_special=True) == 'hi'
+        assert len(tok.encode('<|end|>', allow_special=False)) > 1  # without allow_special it is plain text
+        again = tokenizer_from_dict(json.loads(json.dumps(tok.to_dict())))  # what a checkpoint stores
+        assert again.kind == tok.kind and again.encode(text[:2000]) == tok.encode(text[:2000])
+        # reasoning tokens are appended, so no existing id changes
+        before = tok.encode(text[:2000] + '<|end|>')
+        assert tok.add_special_tokens(REASONING_TOKENS) == 2 and tok.has_reasoning_tokens
+        assert tok.encode(text[:2000] + '<|end|>') == before and tok.encode(THINK) == [tok.vocab_size - 2]
+        assert tokenizer_from_dict(tok.to_dict()).special == tok.special
+    assert byte.encode_text('é') == [0xC3, 0xA9] and byte.decode([0xC3]) == '\ufffd'  # half a character
+    assert 'é' in train_tokenizer('char', ['caf', 'é']).stoi
+    with pytest.raises(ValueError, match='char, byte or bpe'):
+        train_tokenizer('word', [text])
+    # a checkpoint from before there were other tokenizers has no type: it is a char tokenizer
+    old = {k: v for k, v in CharTokenizer().to_dict().items() if k != 'type'}
+    assert tokenizer_from_dict(old).to_dict() == CharTokenizer().to_dict()
+    assert CharTransformerLanguageModel is Transformer  # the model's earlier name still works
+
+
+@pytest.mark.parametrize('kind', ['char', 'byte', 'bpe'])
+def test_pretrain_finetune_and_compare_with_any_tokenizer(kind, tmp_path, capsys):
+    """ a base model with each tokenizer, fine-tuned on another text, then the results table and the CLI """
+    text = open(CORPUS).read()
+    first, second = tmp_path / 'first.txt', tmp_path / 'second.txt'
+    first.write_text(text[:100_000])
+    second.write_text(text[-50_000:].replace('e', 'é'), encoding='utf-8')  # a character the base never saw
+    base, tuned = str(tmp_path / 'base.pt'), str(tmp_path / 'tuned.pt')
+    tiny = ['batch_size=4', 'eval_iters=2', 'max_iters=4', 'eval_interval=2', 'patience=0', 'device=cpu']
+    _, tok = pretrain(load_config(PretrainConfig, None, tiny + [
+        f'data_path={first}', f'out_path={base}', f'tokenizer={kind}', 'vocab_size=300', 'model.n_embd=16',
+        'model.n_head=2', 'model.n_layer=1', 'model.block_size=32', 'sample_tokens=5']))
+    assert tok.kind == kind and tok.vocab_size == {'char': 100, 'byte': 260, 'bpe': 300}[kind]
+
+    config = load_config(FinetuneConfig, None, tiny + [f'data_path={second}', f'init_from={base}',
+                                                       f'out_path={tuned}', 'sample_tokens=5'])
+    if kind == 'char':  # a char tokenizer can't encode the new character...
+        with pytest.raises(ValueError, match='byte or bpe tokenizer can encode any text'):
+            finetune(config)
+        second.write_text(text[-50_000:])  # ...so it gets text made of the characters it knows
+    model, tuned_tok = finetune(config)
+    assert tuned_tok.to_dict() == tok.to_dict() and model.config.vocab_size == tok.vocab_size
+    meta = load_checkpoint(tuned)[2]
+    assert meta['stage'] == 'finetune' and meta['finished'] and meta['config']['init_from'] == base
+
+    # the loss per character is the loss per token divided by the characters per token
+    log = [json.loads(line) for line in open(tmp_path / 'tuned.metrics.jsonl')]
+    assert [row['step'] for row in log] == [0, 2, 4]
+    ids = tok.encode_text(second.read_text(encoding='utf-8'))
+    val = ids[int(0.9 * len(ids)):]
+    for row in log:
+        assert row['val_loss_per_char'] == pytest.approx(row['val_loss'] * len(val) / len(tok.decode(val)), rel=1e-3)
+    assert meta['val_loss_per_char'] == min(log, key=lambda row: row['val_loss'])['val_loss_per_char']
+
+    rows = compare([base, tuned], [str(second)])
+    assert [(r['stage'], r['tokenizer'], r['data']) for r in rows] == [('pretrain', kind, 'first.txt'),
+                                                                       ('finetune', kind, 'second.txt')]
+    assert all(0 < r['on second.txt'] < 10 for r in rows)
+    capsys.readouterr()
+    cli_main(['results', base, tuned, '--data', str(second), '--device', 'cpu'])
+    table = capsys.readouterr().out.splitlines()
+    assert table[0].split()[:5] == ['model', 'stage', 'data', 'tokenizer', 'vocab'] and 'on second.txt' in table[0]
+    assert 'accuracy' not in table[0] and len(table) == 3  # a column no model has a value for is left out
+    cli_main(['tokenize', '--model', base, 'To be, or not'])
+    assert f'13 characters -> {len(tok.encode_text("To be, or not"))} tokens' in capsys.readouterr().out
+    cli_main(['generate', '--model', tuned, '--prompt', 'KING', '--max-new-tokens', '5', '--device', 'cpu'])
+    assert capsys.readouterr().out.startswith('KING')
+
+
+def test_text_loss_reads_the_held_out_end_of_a_file(tmp_path):
+    text = open(CORPUS).read()[:20_000]
+    (tmp_path / 'text.txt').write_text(text)
+    model, tok = tiny_model(block_size=32).eval(), CharTokenizer()
+    data = torch.tensor(tok.encode_text(text[18_000:]))  # the last 10 %
+    windows = (len(data) - 1) // 32
+    x, y = data[:windows * 32].view(-1, 32), data[1:windows * 32 + 1].view(-1, 32)
+    with torch.no_grad():
+        expected = model(x, y)[1].item()  # one character per token, so per token is per character
+    assert text_loss(model, tok, str(tmp_path / 'text.txt'), batch_size=7) == pytest.approx(expected, rel=1e-5)
+    (tmp_path / 'short.txt').write_text(text[:200])
+    with pytest.raises(ValueError, match='shorter'):
+        text_loss(model, tok, str(tmp_path / 'short.txt'))
+    # a model that can't read a text gets a note instead of a number
+    save_checkpoint(str(tmp_path / 'm.pt'), model, tok)
+    (tmp_path / 'unicode.txt').write_text(text.replace('e', 'é'), encoding='utf-8')
+    row = compare([str(tmp_path / 'm.pt')], [str(tmp_path / 'unicode.txt')])[0]
+    assert 'on unicode.txt' not in row and row['stage'] is None
+    assert format_table([row]).splitlines()[0].split() == ['model', 'tokenizer', 'vocab', 'params']
+
+
+def test_results_plot_draws_the_loss_curves(tmp_path, capsys):
+    pytest.importorskip('matplotlib')
+    corpus = tmp_path / 'corpus.txt'
+    corpus.write_text(open(CORPUS).read()[:100_000])
+    paths = []
+    for kind in ('char', 'bpe'):
+        paths.append(str(tmp_path / f'{kind}.pt'))
+        pretrain(load_config(PretrainConfig, None, [
+            f'data_path={corpus}', f'out_path={paths[-1]}', f'tokenizer={kind}', 'vocab_size=300',
+            'model.n_embd=16', 'model.n_head=2', 'model.n_layer=1', 'model.block_size=32', 'batch_size=4',
+            'eval_iters=2', 'max_iters=2', 'eval_interval=1', 'sample_tokens=0', 'device=cpu']))
+    cli_main(['results', *paths, '--plot', str(tmp_path / 'curves.png'), '--device', 'cpu'])
+    assert 'loss curves of 2 run(s)' in capsys.readouterr().out
+    assert (tmp_path / 'curves.png').stat().st_size > 10_000
+
+
+def test_chat_stages_work_on_a_bpe_base_model(tmp_path):
+    """ SFT with reasoning tokens and GRPO on a base model whose tokens are not characters """
+    corpus = tmp_path / 'corpus.txt'
+    corpus.write_text(open(CORPUS).read()[:200_000])
+    base, sft_path = str(tmp_path / 'base.pt'), str(tmp_path / 'sft.pt')
+    pretrain(load_config(PretrainConfig, None, [
+        f'data_path={corpus}', f'out_path={base}', 'tokenizer=bpe', 'vocab_size=300', 'model.n_embd=32',
+        'model.n_head=2', 'model.n_layer=1', 'model.block_size=128', 'batch_size=4', 'max_iters=2', 'eval_iters=1',
+        'device=cpu', 'sample_tokens=0']))
+    common = [f'corpus_path={corpus}', 'device=cpu', 'eval_per_task=2', 'max_new_tokens=100']
+    model, tok = sft(load_config(SFTConfig, None, common + [
+        f'init_from={base}', f'out_path={sft_path}', 'n_train=32', 'n_val=8', 'batch_size=4', 'max_iters=2',
+        'eval_interval=1', 'reasoning=true', 'tasks=["reverse","sub"]']))
+    assert tok.kind == 'bpe' and tok.has_reasoning_tokens and model.config.vocab_size == tok.vocab_size == 302
+    prompt, reply = 'What is 5 - 3?', format_response('2', '5-3=2 => 2')
+    x, y = encode_chat_example(tok, prompt, reply)
+    assert tok.decode(x + y[-1:]) == f'<|user|>{prompt}<|assistant|>{reply}<|end|>'
+    assert x.count(tok.special[THINK]) == 1  # the reasoning marker is one token, in a prompt it would be text
+    grpo(load_config(GRPOConfig, None, common + [
+        f'init_from={sft_path}', f'out_path={tmp_path / "grpo.pt"}', 'batch_size=2', 'group_size=2', 'max_iters=1',
+        'tasks=["sub"]']))
+    cli_main(['chat', '--model', str(tmp_path / 'grpo.pt'), 'What is 5 - 3?', '--device', 'cpu'])
+
+
+def test_wikitext_spacing_is_joined_back():
+    from charlm.datasets import join_wikitext
+    raw = (' = Valkyria Chronicles = \n'
+           ' The game , a role @-@ playing " sequel " ( lit . the third ) , sold 1 @,@ 000 copies for $ 3 @.@ 5 . \n'
+           " It 's the series ' best ; players don 't agree . \n")
+    assert join_wikitext(raw) == ('= Valkyria Chronicles =\n'
+                                  'The game, a role-playing "sequel" (lit. the third), sold 1,000 copies for $3.5.\n'
+                                  "It's the series ' best; players don't agree.\n")

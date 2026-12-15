@@ -12,16 +12,19 @@ from .data import load_text, write_jsonl
 from .datasets import SOURCES, prepare
 from .dpo import DPOConfig, dpo
 from .evaluation import evaluate_tasks
+from .finetune import FinetuneConfig, finetune
 from .grpo import GRPOConfig, grpo
 from .pretrain import PretrainConfig, pretrain
 from .reasoning import format_response, split_reply
+from .results import compare, format_table, plot_curves
 from .sft import SFTConfig, sft
 from .tasks import ALL_TASKS, CHECKABLE_TASKS, TASKS, VERIFIABLE_TASKS, TaskSuite
-from .tokenizer import END_THINK, THINK
+from .tokenizer import END_THINK, THINK, BPETokenizer
 from .training import resolve_device
 
 STAGES = {
-    'pretrain': (PretrainConfig, pretrain, 'pretrain a base model on a text file'),
+    'pretrain': (PretrainConfig, pretrain, 'train a base model on text, with a char, byte or bpe tokenizer'),
+    'finetune': (FinetuneConfig, finetune, 'continue training a model on new text'),
     'sft': (SFTConfig, sft, 'supervised fine-tuning into an instruction-following model'),
     'dpo': (DPOConfig, dpo, 'Direct Preference Optimization'),
     'grpo': (GRPOConfig, grpo, 'Group Relative Policy Optimization (RL with a verifiable reward)'),
@@ -40,10 +43,29 @@ def run_stage(args):
 def run_generate(args):
     torch.manual_seed(args.seed)
     model, tokenizer, _ = load_checkpoint(args.model, args.device)
-    ids = tokenizer.encode(args.prompt) or [tokenizer.stoi['\n']]
+    ids = tokenizer.encode(args.prompt or '\n')
     out = model.generate(torch.tensor([ids], device=args.device), args.max_new_tokens,
                          temperature=args.temperature, top_k=args.top_k)
     print(tokenizer.decode(out[0].tolist()))
+
+
+def run_tokenize(args):
+    _, tokenizer, _ = load_checkpoint(args.model, 'cpu')
+    text = ' '.join(args.text)
+    ids = tokenizer.encode_text(text)
+    if isinstance(tokenizer, BPETokenizer):  # a token can be one byte of a longer character: shown as \xc3
+        pieces = [tokenizer.vocab[i].decode(errors='backslashreplace') for i in ids]
+    else:
+        pieces = [tokenizer.decode([i]) for i in ids]
+    print('|'.join(pieces).replace('\n', '\\n'))
+    print(f"{len(text)} characters -> {len(ids)} tokens ({tokenizer.kind} tokenizer, vocab {tokenizer.vocab_size})")
+
+
+def run_results(args):
+    rows = compare(args.models, args.data, args.device)
+    print(format_table(rows))
+    if args.plot:
+        plot_curves(rows, args.plot)
 
 
 def format_reply(reply):
@@ -138,6 +160,20 @@ def main(argv=None):
     p.add_argument('--top-k', type=int, default=None)
     p.set_defaults(func=run_generate)
 
+    p = sub.add_parser('tokenize', help="show how a model's tokenizer splits a text")
+    p.add_argument('--model', required=True)
+    p.add_argument('text', nargs='+')
+    p.set_defaults(func=run_tokenize)
+
+    p = sub.add_parser('results', help='compare models: a table, their loss on any text, their loss curves',
+                       description='compare trained models (see charlm/results.py)')
+    p.add_argument('models', nargs='+', help='checkpoints to compare')
+    p.add_argument('--data', nargs='+', default=[], metavar='FILE',
+                   help="also measure each model's loss per character on the held-out end (last 10%%) of these "
+                        "text files")
+    p.add_argument('--plot', metavar='PNG', help='save a chart of the validation loss curves (needs matplotlib)')
+    p.set_defaults(func=run_results)
+
     p = sub.add_parser('chat', help='send a message to a fine-tuned model (interactive without a message)')
     p.add_argument('--model', required=True)
     p.add_argument('message', nargs='*')
@@ -178,7 +214,7 @@ def main(argv=None):
     p.set_defaults(func=run_prepare_data)
 
     for name, p in sub.choices.items():
-        if p.get_default('func') not in (run_stage, run_prepare_data):
+        if p.get_default('func') not in (run_stage, run_prepare_data, run_tokenize):
             p.add_argument('--device', default='auto', help='auto, cpu, cuda or mps')
             p.add_argument('--seed', type=int, default=0)
 

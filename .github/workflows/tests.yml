@@ -23,7 +23,7 @@ jobs:
         # the CPU-only PyTorch build is much smaller than the default one with CUDA
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -e . numpy pytest pyflakes
+          pip install -e . numpy pytest pyflakes matplotlib
 
       - name: Lint
         run: python -m pyflakes charlm tests

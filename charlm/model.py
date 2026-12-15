@@ -1,4 +1,7 @@
-"""A GPT-style (decoder-only) transformer language model."""
+"""A GPT-style (decoder-only) transformer language model.
+
+The model only sees token ids, so it works with any tokenizer and any text: vocab_size is all it knows about them.
+"""
 from contextlib import nullcontext
 from dataclasses import dataclass
 
@@ -82,7 +85,7 @@ class TransformerBlock(nn.Module):
         return x
 
 
-class CharTransformerLanguageModel(nn.Module):
+class Transformer(nn.Module):
     """ predicts the next token from the previous ones """
 
     def __init__(self, config):
@@ -188,6 +191,9 @@ class CharTransformerLanguageModel(nn.Module):
                 break
         self.train(was_training)
         return idx
+
+
+CharTransformerLanguageModel = Transformer  # the model's name when it only had a character tokenizer
 
 
 def token_logprobs(model, idx, targets):

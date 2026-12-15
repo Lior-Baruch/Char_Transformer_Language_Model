@@ -1,35 +1,45 @@
-"""Stage 1: pretrain a base model to predict the next character of a text corpus."""
+"""Stage 1: pretrain a base model to predict the next token of a text corpus.
+
+The text can be any .txt files (data_path) and the tokenizer char, byte or bpe (tokenizer). The training loop here,
+train_on_text, is also what finetune.py runs to continue training a model on new text.
+"""
 import os
 from dataclasses import dataclass, field
-from typing import List, Optional, Union
+from typing import List, Union
 
 import torch
 
 from .checkpoint import load_checkpoint, mark_finished, save_checkpoint
 from .config import to_dict
-from .data import encode_text_bytes, expand_paths, get_text_batch, read_text_bytes, text_chars
-from .model import CharTransformerLanguageModel, ModelConfig
-from .tokenizer import DEFAULT_CHARS, CharTokenizer
+from .data import encode_text_bytes, expand_paths, get_text_batch, read_text_bytes, text_chunks
+from .model import ModelConfig, Transformer
+from .tokenizer import train_tokenizer
 from .training import (MetricsLogger, TrainConfig, clear_state, load_state, make_optimizer, metrics_path,
                        optimizer_step, resolve_device, save_state, set_seed, setup_precision, skip_if_finished)
 
 
 @dataclass
-class PretrainConfig(TrainConfig):
+class TextConfig(TrainConfig):
+    """ options for training on plain text, shared by pretrain and finetune """
     # the text to train on: a file, a directory of .txt files, a glob pattern like "data/*.txt", or a list of these
     # (python -m charlm prepare-data downloads larger datasets)
     data_path: Union[str, List[str]] = "data/input.txt"
-    out_path: str = "checkpoints/base.pt"
-    init_from: Optional[str] = None  # continue training this checkpoint instead of starting from scratch
-    model: ModelConfig = field(default_factory=ModelConfig)  # ignored when init_from is set
     val_fraction: float = 0.1  # the last part of each file is held out for validation...
-    max_val_chars: int = 0  # ...up to this many characters per file (0 = no limit; a big corpus needs little)
+    max_val_chars: int = 0  # ...up to this many tokens per file (0 = no limit; a big corpus needs little)
     batch_size: int = 64
     max_iters: int = 5000
     eval_interval: int = 500
     eval_iters: int = 200  # batches averaged for each loss estimate
     patience: int = 3  # stop after this many evaluations without val loss improvement (0 = never stop early)
     sample_tokens: int = 300  # length of the text sample printed at the end
+
+
+@dataclass
+class PretrainConfig(TextConfig):
+    out_path: str = "checkpoints/base.pt"
+    tokenizer: str = "char"  # char, byte or bpe (see tokenizer.py)
+    vocab_size: int = 1024  # how many tokens a bpe tokenizer learns (char and byte tokenizers have a fixed size)
+    model: ModelConfig = field(default_factory=ModelConfig)  # its vocab_size is set from the tokenizer
 
 
 @torch.no_grad()
@@ -61,32 +71,43 @@ def load_splits(paths, tokenizer, val_fraction, max_val_chars):
     return {'train': join(train), 'val': join(val)}
 
 
+def chars_per_token(tokenizer, data, sample=1_000_000):
+    """ how many characters a token stands for on average, measured on the first tokens of data """
+    ids = data[:sample].tolist()
+    return len(tokenizer.decode(ids)) / len(ids)
+
+
 def pretrain(cfg):
-    """ trains on cfg.data_path, keeps the checkpoint with the lowest val loss, returns (model, tokenizer) """
+    """ trains a new model (and tokenizer) on cfg.data_path, keeps the checkpoint with the lowest val loss,
+    returns (model, tokenizer) """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
     done = skip_if_finished(cfg, device)
     if done:
         return done
+    texts = (chunk for path in expand_paths(cfg.data_path) for chunk in text_chunks(read_text_bytes(path)))
+    tokenizer = train_tokenizer(cfg.tokenizer, texts, cfg.vocab_size)
+    cfg.model.vocab_size = tokenizer.vocab_size
+    model = Transformer(cfg.model).to(device)
+    return train_on_text(cfg, model, tokenizer, device, stage='pretrain')
+
+
+def train_on_text(cfg, model, tokenizer, device, stage):
+    """ the training loop of pretrain and finetune: predict the next token on random windows of cfg.data_path.
+    Keeps the checkpoint with the lowest val loss and returns it as (model, tokenizer) """
     paths = expand_paths(cfg.data_path)
-
-    if cfg.init_from:
-        model, tokenizer, _ = load_checkpoint(cfg.init_from, device)
-    else:
-        chars = set(DEFAULT_CHARS)
-        for path in paths:
-            chars |= text_chars(read_text_bytes(path))
-        tokenizer = CharTokenizer(chars)
-        cfg.model.vocab_size = tokenizer.vocab_size
-        model = CharTransformerLanguageModel(cfg.model).to(device)
-    print(f"device {device} | {model.num_params() / 1e6:.2f}M parameters | vocab {tokenizer.vocab_size}")
-
     splits = load_splits(paths, tokenizer, cfg.val_fraction, cfg.max_val_chars)
     for name, data in splits.items():
         if len(data) <= model.config.block_size:
-            raise ValueError(f"the {name} split has {len(data)} characters, too few for block_size "
+            raise ValueError(f"the {name} split has {len(data)} tokens, too few for block_size "
                              f"{model.config.block_size}")
-    print(f"{len(paths)} file(s) | {len(splits['train']):,} train / {len(splits['val']):,} val characters")
+    # the loss is per token, and a bpe token is several characters long, so losses of models with different
+    # tokenizers can only be compared per character: val_loss_per_char = val_loss / ratio
+    ratio = chars_per_token(tokenizer, splits['val'])
+    print(f"device {device} | {model.num_params() / 1e6:.2f}M parameters | {tokenizer.kind} tokenizer, "
+          f"vocab {tokenizer.vocab_size}")
+    print(f"{len(paths)} file(s) | {len(splits['train']):,} train / {len(splits['val']):,} val tokens | "
+          f"{ratio:.2f} characters per token")
     fingerprint = [[path, os.path.getsize(path)] for path in paths]  # a resumed run must train on the same data
 
     optimizer = make_optimizer(model, cfg)
@@ -104,12 +125,14 @@ def pretrain(cfg):
     for it in range(start_iter, cfg.max_iters + 1):  # the last iteration only evaluates the final update
         if (it % cfg.eval_interval == 0 or it == cfg.max_iters) and not (state is not None and it == start_iter):
             losses = estimate_loss(model, splits, cfg, device)
-            logger.log(it, train_loss=losses['train'], val_loss=losses['val'])
+            per_char = losses['val'] / ratio
+            logger.log(it, train_loss=losses['train'], val_loss=losses['val'], val_loss_per_char=per_char)
             # keep the model with the lowest val loss, and stop once it stops improving
             if losses['val'] < best_val_loss:
                 best_val_loss, evals_without_improvement = losses['val'], 0
                 save_checkpoint(cfg.out_path, model, tokenizer,
-                                {'stage': 'pretrain', 'iter': it, 'val_loss': best_val_loss, 'config': to_dict(cfg)})
+                                {'stage': stage, 'iter': it, 'val_loss': best_val_loss,
+                                 'val_loss_per_char': per_char, 'config': to_dict(cfg)})
             else:
                 evals_without_improvement += 1
                 if cfg.patience and evals_without_improvement >= cfg.patience:
@@ -128,7 +151,8 @@ def pretrain(cfg):
     mark_finished(cfg.out_path)
     clear_state(cfg.out_path)
     model, tokenizer, _ = load_checkpoint(cfg.out_path, device)
-    print(f"saved best model (val loss {best_val_loss:.4f}) to {cfg.out_path}")
+    print(f"saved best model (val loss {best_val_loss:.4f} per token, {best_val_loss / ratio:.4f} per character) "
+          f"to {cfg.out_path}")
     if cfg.sample_tokens:
         context = torch.tensor([tokenizer.encode('\n')], dtype=torch.long, device=device)
         print(tokenizer.decode(model.generate(context, cfg.sample_tokens)[0].tolist()))

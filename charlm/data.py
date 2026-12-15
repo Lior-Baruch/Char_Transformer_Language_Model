@@ -5,6 +5,8 @@ import os
 
 import torch
 
+from .tokenizer import CharTokenizer, unknown_character
+
 
 def load_text(path):
     with open(path, 'r', encoding='utf-8') as f:
@@ -55,30 +57,38 @@ def read_text_bytes(path):
     return buf
 
 
-def text_chars(buf):
-    """ the set of characters in a text file's bytes """
-    if not buf.isascii():
-        return set(buf.decode('utf-8'))
-    if not buf:
-        return set()
-    counts = torch.bincount(torch.frombuffer(buf, dtype=torch.uint8), minlength=128)
-    return {chr(i) for i in counts.nonzero().flatten().tolist()}
+def text_chunks(buf, size=1 << 22):
+    """ the text of a file's bytes in pieces of about size bytes, each ending at a line break when there is one,
+    so a big file is never decoded or tokenized in one go """
+    start = 0
+    while start < len(buf):
+        end = min(start + size, len(buf))
+        if end < len(buf):
+            newline = buf.rfind(b'\n', start, end)
+            if newline >= 0:
+                end = newline + 1
+            else:
+                while buf[end] & 0xC0 == 0x80:  # never cut a multi-byte character in two
+                    end -= 1
+        yield buf[start:end].decode('utf-8')
+        start = end
 
 
 def encode_text_bytes(tokenizer, buf):
-    """ token ids of a text file's bytes (no special tokens) as a 1-D tensor: uint8, one byte per character, when
-    the vocabulary has fewer than 256 tokens, else int64. ASCII text is encoded with bytearray.translate, which is
-    ~100x faster than tokenizer.encode and handles a 1 GB corpus in seconds """
+    """ token ids of a text file's bytes (no special tokens) as a 1-D tensor: uint8, one byte per token, when the
+    vocabulary has fewer than 256 tokens, else int32. ASCII text and a char tokenizer are encoded with
+    bytearray.translate, which is ~100x faster than tokenizer.encode and handles a 1 GB corpus in seconds """
     small = tokenizer.vocab_size < 256
-    if small and buf.isascii():
+    if small and isinstance(tokenizer, CharTokenizer) and buf.isascii():
         missing = 255  # never a real id here, since the vocabulary is smaller than 256
         ids = buf.translate(bytes(tokenizer.stoi.get(chr(i), missing) for i in range(256)))
         bad = ids.find(missing)
         if bad >= 0:
-            raise ValueError(f"character {chr(buf[bad])!r} is not in the tokenizer's vocabulary")
+            raise unknown_character(chr(buf[bad]))
         return torch.frombuffer(ids, dtype=torch.uint8) if ids else torch.zeros(0, dtype=torch.uint8)
-    ids = tokenizer.encode(buf.decode('utf-8'), allow_special=False)
-    return torch.tensor(ids, dtype=torch.uint8 if small else torch.long)
+    dtype = torch.uint8 if small else torch.int32
+    parts = [torch.tensor(tokenizer.encode_text(chunk), dtype=dtype) for chunk in text_chunks(buf)]
+    return torch.cat(parts) if parts else torch.zeros(0, dtype=dtype)
 
 
 def get_text_batch(data, batch_size, block_size, device, generator=None):

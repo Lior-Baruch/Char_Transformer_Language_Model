@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "charlm"
 version = "0.1.0"
-description = "A small character-level GPT for experimenting with pretraining, SFT, DPO and GRPO"
+description = "A small GPT to train on any text with a char, byte or BPE tokenizer, compare, fine-tune, and take through SFT, DPO and GRPO"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
@@ -13,6 +13,7 @@ dependencies = ["torch>=2.0"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+plot = ["matplotlib"]  # for python -m charlm results --plot
 
 [project.scripts]
 charlm = "charlm.cli:main"

@@ -24,7 +24,7 @@ def format_prompt(tokenizer, prompt):
 
 def encode_response(tokenizer, response):
     """ token ids of a reply's text; its <|think|>/<|/think|> markers become the reasoning tokens """
-    missing = [t for t in REASONING_TOKENS if t in response and t not in tokenizer.stoi]
+    missing = [t for t in REASONING_TOKENS if t in response and t not in tokenizer.special]
     if missing:
         raise ValueError(f"the response contains {missing[0]} but the tokenizer has no such token; add the "
                          f"reasoning tokens first (tokenizer.add_special_tokens + model.resize_vocab, which SFT does "
