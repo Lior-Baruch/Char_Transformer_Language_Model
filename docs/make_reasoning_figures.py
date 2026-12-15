@@ -1,4 +1,4 @@
-"""Draws the README figures and tables of the reasoning comparison: SFT and GRPO, each with and without reasoning.
+"""Draws the figures and tables of docs/reasoning.md, the reasoning comparison: SFT and GRPO, each with and without reasoning.
 
     pip install matplotlib
     python docs/make_reasoning_figures.py

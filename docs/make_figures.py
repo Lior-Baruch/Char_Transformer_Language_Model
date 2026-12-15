@@ -1,4 +1,4 @@
-"""Draws the README figures from the example runs.
+"""Draws the figures of docs/chat_pipeline.md from the example runs.
 
     pip install matplotlib
     python docs/make_figures.py

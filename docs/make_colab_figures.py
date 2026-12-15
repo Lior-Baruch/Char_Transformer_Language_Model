@@ -1,4 +1,4 @@
-"""Draws the README figures of the 59M-parameter Colab run (notebooks/colab_pipeline.ipynb).
+"""Draws the figures of docs/colab.md, the 59M-parameter Colab run (notebooks/colab_pipeline.ipynb).
 
     pip install matplotlib
     python docs/make_colab_figures.py

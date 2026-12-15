@@ -1,10 +1,10 @@
-"""Draws the README's explanatory diagrams: the map of the example models, and what SFT trains on.
+"""Draws the explanatory diagrams of docs/chat_pipeline.md: the map of the example models, and what SFT trains on.
 
     pip install matplotlib
     python docs/make_diagrams.py
 
 Like the charts, each is written twice, for GitHub's light and dark themes (docs/figures/<name>[_dark].png).
-The numbers in the model map are the held-out accuracies reported in the README.
+The numbers in the model map are the held-out accuracies reported there.
 """
 import os
 import sys

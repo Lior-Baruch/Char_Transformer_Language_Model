@@ -96,6 +96,9 @@ def plot_curves(rows, out):
     except ImportError:
         raise SystemExit("--plot needs matplotlib: pip install matplotlib") from None
     paths = [row['model'] for row in rows if row['stage'] in ('pretrain', 'finetune')]
+    if not paths:
+        print("note: nothing to plot; --plot draws the loss curves of pretrain and finetune runs")
+        return
     if len(paths) > len(SERIES_COLORS):
         print(f"note: plotting the first {len(SERIES_COLORS)} of {len(paths)} runs; more lines can't be told apart")
     ink, grid = '#666666', '#e7e7e7'

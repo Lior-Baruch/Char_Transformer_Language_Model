@@ -1,4 +1,4 @@
-"""Prints the example tables in the README: the example models' replies to held-out prompts, "Say a line as ..."
+"""Prints the example tables in docs/chat_pipeline.md: the example models' replies to held-out prompts, "Say a line as ..."
 replies, and a few DPO preference pairs. All replies are greedy, so they are the same every run.
 
     python docs/make_examples.py
