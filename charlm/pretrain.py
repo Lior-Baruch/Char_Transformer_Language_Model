@@ -81,9 +81,10 @@ def chars_per_token(tokenizer, data, sample=1_000_000):
     return sum(len(tokenizer.decode(data[s:s + piece].tolist())) for s in starts) / (100 * piece)
 
 
-def pretrain(cfg):
+def pretrain(cfg, on_eval=None):
     """ trains a new model (and tokenizer) on cfg.data_path, keeps the checkpoint with the lowest val loss,
-    returns (model, tokenizer) """
+    returns (model, tokenizer). on_eval(row, model, tokenizer) is called at every evaluation with the metrics
+    just logged, e.g. to draw them while the model trains (see notebook.py) """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
     done = skip_if_finished(cfg, device)
@@ -93,10 +94,10 @@ def pretrain(cfg):
     tokenizer = train_tokenizer(cfg.tokenizer, texts, cfg.vocab_size)
     cfg.model.vocab_size = tokenizer.vocab_size
     model = Transformer(cfg.model).to(device)
-    return train_on_text(cfg, model, tokenizer, device, stage='pretrain')
+    return train_on_text(cfg, model, tokenizer, device, stage='pretrain', on_eval=on_eval)
 
 
-def train_on_text(cfg, model, tokenizer, device, stage):
+def train_on_text(cfg, model, tokenizer, device, stage, on_eval=None):
     """ the training loop of pretrain and finetune: predict the next token on random windows of cfg.data_path.
     Keeps the checkpoint with the lowest val loss and returns it as (model, tokenizer) """
     paths = expand_paths(cfg.data_path)
@@ -130,7 +131,9 @@ def train_on_text(cfg, model, tokenizer, device, stage):
         if (it % cfg.eval_interval == 0 or it == cfg.max_iters) and not (state is not None and it == start_iter):
             losses = estimate_loss(model, splits, cfg, device)
             per_char = losses['val'] / ratio
-            logger.log(it, train_loss=losses['train'], val_loss=losses['val'], val_loss_per_char=per_char)
+            row = logger.log(it, train_loss=losses['train'], val_loss=losses['val'], val_loss_per_char=per_char)
+            if on_eval is not None:
+                on_eval(row, model, tokenizer)
             # keep the model with the lowest val loss, and stop once it stops improving
             if losses['val'] < best_val_loss:
                 best_val_loss, evals_without_improvement = losses['val'], 0

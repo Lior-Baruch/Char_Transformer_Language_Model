@@ -95,9 +95,9 @@ def dataset_loss(model, examples, batch_size, pad_id, device):
     return total_loss / max(1, total_tokens)
 
 
-def sft(cfg):
+def sft(cfg, on_eval=None):
     """ fine-tunes cfg.init_from on chat examples, keeps the checkpoint with the lowest val loss,
-    returns (model, tokenizer) """
+    returns (model, tokenizer). on_eval(row, model, tokenizer) is called at every evaluation, as in pretrain """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
     done = skip_if_finished(cfg, device)
@@ -137,7 +137,9 @@ def sft(cfg):
                 train_losses = []
             if eval_set:
                 metrics.update(evaluate_tasks(model, tokenizer, eval_set, cfg.max_new_tokens))
-            logger.log(it, **metrics)
+            row = logger.log(it, **metrics)
+            if on_eval is not None:
+                on_eval(row, model, tokenizer)
             if metrics['val_loss'] < best_val_loss:
                 best_val_loss, evals_without_improvement = metrics['val_loss'], 0
                 save_checkpoint(cfg.out_path, model, tokenizer,

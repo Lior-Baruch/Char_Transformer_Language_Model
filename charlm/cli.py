@@ -19,7 +19,7 @@ from .reasoning import format_response, split_reply
 from .results import compare, format_table, plot_curves
 from .sft import SFTConfig, sft
 from .tasks import ALL_TASKS, CHECKABLE_TASKS, TASKS, VERIFIABLE_TASKS, TaskSuite
-from .tokenizer import END_THINK, THINK, BPETokenizer
+from .tokenizer import END_THINK, THINK
 from .training import resolve_device
 
 STAGES = {
@@ -53,11 +53,7 @@ def run_tokenize(args):
     _, tokenizer, _ = load_checkpoint(args.model, 'cpu')
     text = ' '.join(args.text)
     ids = tokenizer.encode_text(text)
-    if isinstance(tokenizer, BPETokenizer):  # a token can be one byte of a longer character: shown as \xc3
-        pieces = [tokenizer.vocab[i].decode(errors='backslashreplace') for i in ids]
-    else:
-        pieces = [tokenizer.decode([i]) for i in ids]
-    print('|'.join(pieces).replace('\n', '\\n'))
+    print('|'.join(tokenizer.token_text(i) for i in ids).replace('\n', '\\n'))
     print(f"{len(text)} characters -> {len(ids)} tokens ({tokenizer.kind} tokenizer, vocab {tokenizer.vocab_size})")
 
 

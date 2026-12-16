@@ -130,6 +130,10 @@ class CharTokenizer(Tokenizer):
         skip = set(self.special.values()) if skip_special else ()
         return ''.join(self.itos[i] for i in map(int, ids) if i not in skip)
 
+    def token_text(self, i):
+        """ the text of one token, for showing what a tokenizer does """
+        return self.itos[i]
+
     def to_dict(self):
         n = len(self.special_tokens)
         if self.itos[:n] == self.special_tokens and self.itos[n:] == sorted(self.chars):  # the original layout
@@ -258,6 +262,10 @@ class BPETokenizer(Tokenizer):
         """ list of ids -> text. Bytes that don't form a character (a model can sample those) show as U+FFFD """
         skip = set(self.special.values()) if skip_special else ()
         return b''.join(self.vocab[i] for i in map(int, ids) if i not in skip).decode(errors='replace')
+
+    def token_text(self, i):
+        """ the text of one token. A token can be one byte of a longer character, which shows as e.g. \\xc3 """
+        return self.vocab[i].decode(errors='backslashreplace')
 
     def to_dict(self):
         return {'type': self.kind, 'merges': [list(pair) for pair in self.merges],

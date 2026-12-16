@@ -12,7 +12,7 @@ A small, readable PyTorch library (`charlm`) for training a GPT-style transforme
 
 Everything below runs on a laptop CPU, and the same commands use a GPU when there is one. The project began as a character-level model of Shakespeare. That is where the name `charlm` comes from, and it is still the default.
 
-**Contents:** [Install](#install) · [Quick start](#quick-start) · [Train a base model](#train-a-base-model) · [See the results](#see-the-results) · [Fine-tune a model](#fine-tune-a-model-on-new-text) · [Chat models](#from-a-base-model-to-a-chat-model) · [Library](#using-it-as-a-library) · [How it works](#how-it-works) · [Experiment ideas](#experiment-ideas) · [Project layout](#project-layout)
+**Contents:** [Install](#install) · [Quick start](#quick-start) · [Notebook](#play-with-it-in-a-notebook) · [Train a base model](#train-a-base-model) · [See the results](#see-the-results) · [Fine-tune a model](#fine-tune-a-model-on-new-text) · [Chat models](#from-a-base-model-to-a-chat-model) · [Library](#using-it-as-a-library) · [How it works](#how-it-works) · [Experiment ideas](#experiment-ideas) · [Project layout](#project-layout)
 
 ## Install
 
@@ -58,6 +58,34 @@ Every training command takes a JSON config file (`--config`) and `--set key=valu
 Every stage saves its full training state at each evaluation (`*.state.pt`, deleted when the run finishes; `state_every=N` saves it every N evaluations instead, for big models). On a CPU it continues exactly where it left off, bit for bit. On a GPU the random-number state is restored too, but some GPU operations aren't deterministic, so the numbers can differ slightly. With `resume=true`, a stage that already finished with the same settings is skipped, so a whole pipeline can simply be rerun after a crash. If the settings changed, resuming stops with an error instead of mixing two different runs (or keeping a finished model trained with other settings): delete the old checkpoint, or set `resume=false`, to train again.
 
 </details>
+
+## Play with it in a notebook
+
+[`notebooks/playground.ipynb`](notebooks/playground.ipynb) does all of this on your own computer, live:
+
+- A chart of the loss and a sample of the model's writing update while it trains.
+- Text appears while the model writes it, and a text box with sliders lets you try prompts and temperatures.
+- It trains a model, compares tokenizers on one chart, fine-tunes a Wikipedia model on Shakespeare and makes a chat model.
+
+It is made for a computer with an NVIDIA GPU; its `tiny` and `small` model sizes also run on a CPU.
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cu132   # PyTorch with CUDA (see pytorch.org for other builds)
+pip install -e ".[notebook]"                                           # adds matplotlib, ipywidgets and JupyterLab
+jupyter lab notebooks/playground.ipynb
+```
+
+The live parts are in `charlm/notebook.py` and work in your own notebooks too. Every training stage takes `on_eval`, a function that is called with the metrics, the model and the tokenizer at each evaluation:
+
+```python
+from charlm.notebook import LivePlot, next_tokens, playground, stream
+
+chart = LivePlot(prompt="ROMEO:")
+model, tokenizer = pretrain(cfg, on_eval=chart.track("my run"))  # the chart redraws at every evaluation
+stream(model, tokenizer, "ROMEO:")             # prints the text while the model writes it
+next_tokens(model, tokenizer, "ROMEO:\nWha")   # a chart of the tokens it expects next
+playground(model, tokenizer)                   # a text box, sliders and a button
+```
 
 ## Train a base model
 
@@ -304,6 +332,7 @@ charlm/
   pretrain.py     train a base model on text (and the training loop that finetune shares)
   finetune.py     continue training a model on new text
   results.py      compare models: the table, the loss on any text, the loss curves
+  notebook.py     for Jupyter: a chart that redraws while a model trains, text printed while it is written, widgets
   data.py         text files and batches
   datasets.py     downloading and cleaning larger corpora (`prepare-data`)
   checkpoint.py   save/load a model together with its config and tokenizer
@@ -326,7 +355,9 @@ docs/
   figures/        the figures, drawn by the make_*.py scripts next to it
   colab_run/      the training logs of the Colab run
 data/input.txt    Tiny Shakespeare (1.1M characters)
-notebooks/colab_pipeline.ipynb   the GPU pipeline on Colab
+notebooks/
+  playground.ipynb       train models on your own computer and try them, live
+  colab_pipeline.ipynb   the 59M-parameter pipeline on a Colab GPU
 tests/            pytest suite, including tiny end-to-end runs of every stage
 .github/workflows/   CI: lint and tests on every pull request and push to master; a check that the datasets still download
 char_transformer_language_model.ipynb   the original self-contained notebook walkthrough

@@ -157,11 +157,14 @@ class Transformer(nn.Module):
         return logits, loss
 
     @torch.no_grad()
-    def generate(self, idx, max_new_tokens, temperature=1.0, top_k=None, stop_token=None, use_cache=True):
+    def generate(self, idx, max_new_tokens, temperature=1.0, top_k=None, stop_token=None, use_cache=True,
+                 on_token=None):
         """ extend idx (B, T) by sampling up to max_new_tokens tokens.
         temperature 0 picks the most likely token. Once a row samples stop_token, it keeps emitting stop_token,
         and generation ends early when every row has stopped. When the whole sequence fits in block_size, a KV
-        cache avoids recomputing the earlier tokens; longer generations slide a block_size window instead """
+        cache avoids recomputing the earlier tokens; longer generations slide a block_size window instead.
+        on_token(idx) is called after every new token with the sequences so far, e.g. to show the text as it
+        is written """
         was_training = self.training
         self.eval()
         finished = torch.zeros(idx.shape[0], dtype=torch.bool, device=idx.device)
@@ -187,6 +190,8 @@ class Transformer(nn.Module):
                 idx_next = idx_next.masked_fill(finished[:, None], stop_token)
                 finished |= idx_next[:, 0] == stop_token
             idx = torch.cat((idx, idx_next), dim=1)
+            if on_token is not None:
+                on_token(idx)
             if stop_token is not None and finished.all():
                 break
         self.train(was_training)

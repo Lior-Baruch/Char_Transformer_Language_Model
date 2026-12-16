@@ -293,6 +293,7 @@ class MetricsLogger:
                 os.replace(path + '.tmp', path)
 
     def log(self, step, **metrics):
+        """ print and save one row of metrics; returns it as a dict """
         metrics = {k: float(v) if isinstance(v, torch.Tensor) else v for k, v in metrics.items()}
         elapsed = time.time() - self.start
         parts = [f"step {step}"] + [f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in metrics.items()]
@@ -300,3 +301,4 @@ class MetricsLogger:
         if self.path:
             with open(self.path, 'a') as f:
                 f.write(json.dumps({'step': step, **metrics, 'time': round(elapsed, 1)}) + '\n')
+        return {'step': step, **metrics}

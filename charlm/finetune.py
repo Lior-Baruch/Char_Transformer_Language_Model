@@ -27,9 +27,9 @@ class FinetuneConfig(TextConfig):
     dropout: Optional[float] = None  # None keeps the base model's dropout rate
 
 
-def finetune(cfg):
+def finetune(cfg, on_eval=None):
     """ trains cfg.init_from further on cfg.data_path, keeps the checkpoint with the lowest val loss,
-    returns (model, tokenizer) """
+    returns (model, tokenizer). on_eval(row, model, tokenizer) is called at every evaluation, as in pretrain """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
     done = skip_if_finished(cfg, device)
@@ -37,4 +37,4 @@ def finetune(cfg):
         return done
     check_init_from(cfg.init_from)
     model, tokenizer, _ = load_checkpoint(cfg.init_from, device, dropout=cfg.dropout)
-    return train_on_text(cfg, model, tokenizer, device, stage='finetune')
+    return train_on_text(cfg, model, tokenizer, device, stage='finetune', on_eval=on_eval)

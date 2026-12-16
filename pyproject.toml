@@ -14,6 +14,7 @@ dependencies = ["torch>=2.0"]
 [project.optional-dependencies]
 dev = ["pytest"]
 plot = ["matplotlib"]  # for python -m charlm results --plot
+notebook = ["matplotlib", "ipywidgets", "jupyterlab"]  # for notebooks/playground.ipynb and charlm/notebook.py
 
 [project.scripts]
 charlm = "charlm.cli:main"

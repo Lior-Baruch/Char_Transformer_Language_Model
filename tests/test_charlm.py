@@ -78,6 +78,17 @@ def test_generate_stops_at_stop_token():
     assert out.shape == (1, 9)
 
 
+@pytest.mark.parametrize('max_new_tokens', [5, 40])  # with the KV cache, and past block_size without it
+def test_generate_reports_every_new_token(max_new_tokens):
+    model, seen = tiny_model(), []
+    torch.manual_seed(0)
+    out = model.generate(torch.zeros((2, 3), dtype=torch.long), max_new_tokens, on_token=lambda idx: seen.append(idx))
+    assert [idx.shape[1] for idx in seen] == list(range(4, 4 + max_new_tokens))
+    assert all(torch.equal(idx, out[:, :idx.shape[1]]) for idx in seen)
+    torch.manual_seed(0)  # watching the tokens doesn't change them
+    assert torch.equal(out, model.generate(torch.zeros((2, 3), dtype=torch.long), max_new_tokens))
+
+
 def test_chat_example_only_trains_on_the_response():
     tok = CharTokenizer()
     inputs, targets = encode_chat_example(tok, "hi", "yo")
@@ -247,24 +258,37 @@ def test_full_pipeline(tmp_path):
     common = [f'corpus_path={corpus}', 'device=cpu', 'eval_per_task=2']
     base, sft_path = str(tmp_path / 'base.pt'), str(tmp_path / 'sft.pt')
 
+    seen = {}  # stage -> the rows its on_eval callback was given
+
+    def watch(stage):
+        def on_eval(row, model, tokenizer):
+            assert isinstance(model, Transformer) and tokenizer.vocab_size == model.config.vocab_size
+            seen.setdefault(stage, []).append(row)
+        return on_eval
+
     pretrain(load_config(PretrainConfig, None, [
         f'data_path={corpus}', f'out_path={base}', 'model.n_embd=32', 'model.n_head=2', 'model.n_layer=1',
         'model.block_size=64', 'batch_size=8', 'max_iters=6', 'eval_interval=3', 'eval_iters=2', 'device=cpu',
-        'sample_tokens=10']))
+        'sample_tokens=10']), on_eval=watch('base'))
     sft(load_config(SFTConfig, None, common + [
         f'init_from={base}', f'out_path={sft_path}', 'n_train=64', 'n_val=16', 'batch_size=8', 'max_iters=4',
-        'eval_interval=2']))
+        'eval_interval=2']), on_eval=watch('sft'))
     dpo(load_config(DPOConfig, None, common + [
         f'init_from={sft_path}', f'out_path={tmp_path / "dpo.pt"}', 'n_pairs=8', 'batch_size=4', 'max_iters=2',
-        'eval_interval=1', 'nll_coef=1.0']))
+        'eval_interval=1', 'nll_coef=1.0']), on_eval=watch('dpo'))
     grpo(load_config(GRPOConfig, None, common + [
         f'init_from={sft_path}', f'out_path={tmp_path / "grpo.pt"}', 'batch_size=2', 'group_size=3',
-        'max_new_tokens=8', 'max_iters=2', 'eval_interval=1']))
+        'max_new_tokens=8', 'max_iters=2', 'eval_interval=1']), on_eval=watch('grpo'))
 
     for stage in ('base', 'sft', 'dpo', 'grpo'):
         path = tmp_path / f'{stage}.pt'
         assert path.exists() and (tmp_path / f'{stage}.metrics.jsonl').exists()
         assert load_checkpoint(str(path))[2]['stage'] == ('pretrain' if stage == 'base' else stage)
+        # on_eval saw exactly the rows of the metrics file (which also times each row)
+        logged = [{k: v for k, v in row.items() if k != 'time'}
+                  for row in read_jsonl(tmp_path / f'{stage}.metrics.jsonl')]
+        assert seen[stage] == logged and len(logged) >= 3
+    assert {'step', 'train_loss', 'val_loss', 'val_loss_per_char'} == set(seen['base'][0]) and 'acc' in seen['sft'][0]
     assert (tmp_path / 'dpo.pairs.jsonl').exists()
     cli_main(['eval', '--model', sft_path, str(tmp_path / 'grpo.pt'), '--corpus', str(corpus), '--n-per-task', '2'])
     cli_main(['chat', '--model', sft_path, 'Reverse the word: love'])
@@ -764,6 +788,12 @@ def test_bpe_and_byte_tokenizers_round_trip_any_text():
         assert tok.encode(text[:2000] + '<|end|>') == before and tok.encode(THINK) == [tok.vocab_size - 2]
         assert tokenizer_from_dict(tok.to_dict()).special == tok.special
     assert byte.encode_text('é') == [0xC3, 0xA9] and byte.decode([0xC3]) == '\ufffd'  # half a character
+    # token_text shows one token: a piece of a word, a character, or one byte of a longer character
+    assert [byte.token_text(i) for i in byte.encode_text('é!')] == ['\\xc3', '\\xa9', '!']
+    assert ''.join(bpe.token_text(i) for i in bpe.encode_text(text[:500])) == text[:500]
+    assert any(len(bpe.token_text(i)) > 1 for i in bpe.encode_text(text[:500]))
+    assert [CharTokenizer().token_text(i) for i in CharTokenizer().encode('a b<|end|>')] == ['a', ' ', 'b', '<|end|>']
+    assert bpe.token_text(bpe.end_id) == '<|end|>'
     assert 'é' in train_tokenizer('char', ['caf', 'é']).stoi
     with pytest.raises(ValueError, match='char, byte or bpe'):
         train_tokenizer('word', [text])

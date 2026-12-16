@@ -137,8 +137,9 @@ def validate(model, pairs, ref_chosen, ref_rejected, cfg, pad_id, device):
     return {'val_loss': total / len(pairs), 'val_reward_acc': stats_sum['reward_acc'] / len(pairs)}
 
 
-def dpo(cfg):
-    """ trains cfg.init_from with DPO, saves the final model, returns (model, tokenizer) """
+def dpo(cfg, on_eval=None):
+    """ trains cfg.init_from with DPO, saves the final model, returns (model, tokenizer).
+    on_eval(row, model, tokenizer) is called at every evaluation, as in pretrain """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
     done = skip_if_finished(cfg, device)
@@ -195,7 +196,9 @@ def dpo(cfg):
                 train_stats = []
             if eval_set:
                 metrics.update(evaluate_tasks(model, tokenizer, eval_set, cfg.max_new_tokens))
-            logger.log(it, **metrics)
+            row = logger.log(it, **metrics)
+            if on_eval is not None:
+                on_eval(row, model, tokenizer)
             if (it // cfg.eval_interval) % cfg.state_every == 0:
                 save_state(cfg.out_path, model, optimizer, it, cfg, scaler, rng=rng, metrics=metrics)
         if it == cfg.max_iters:
