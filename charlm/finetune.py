@@ -1,7 +1,7 @@
 """Fine-tuning: continue training a trained model on new text.
 
 A base model that already knows the language needs far fewer steps to pick up a new style or topic than a model
-trained from scratch, and it usually ends up better when the new text is small. The model keeps its tokenizer, so
+trained from scratch, and it ends up better when the new text is small. The model keeps its tokenizer, so
 the new text must be made of tokens it knows: any text for a byte or bpe tokenizer, the base model's characters for
 a char tokenizer (python -m charlm prepare-data files ... cleans text to plain ASCII).
 
@@ -19,11 +19,11 @@ from .training import check_init_from, resolve_device, set_seed, skip_if_finishe
 class FinetuneConfig(TextConfig):
     init_from: str = "checkpoints/base.pt"  # the trained model to start from
     out_path: str = "checkpoints/finetuned.pt"
-    max_iters: int = 1000
+    max_iters: int = 1000  # a trained model needs far fewer steps than a new one
     eval_interval: int = 100
-    learning_rate: float = 1e-4  # lower than in pretraining: the model should adapt, not start over
-    min_lr: float = 1e-5
     warmup_iters: int = 50
+    # learning_rate decides how far the model moves: a higher one learns the new text better and forgets more of
+    # the old (the README has numbers)
     dropout: Optional[float] = None  # None keeps the base model's dropout rate
 
 

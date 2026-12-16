@@ -102,7 +102,28 @@ python -m charlm tokenize --model runs/bpe.pt "To be, or not to be: that is the 
 # 42 characters -> 17 tokens (bpe tokenizer, vocab 512)
 ```
 
-A model's loss is measured per token, and a bpe token is several characters long, so the losses of models with different tokenizers can't be compared directly. `val_loss_per_char`, the loss per token divided by the characters per token, can: it says how well the model predicts the same text, whatever it is cut into.
+**Which one is better?** That depends on how much text there is. Here is the example model (4 layers, 192-dim, 128 tokens of context) trained on two texts with different tokenizers and nothing else changed:
+
+| trained on | tokenizer | characters per token | checkpoint kept at step | val loss per token | val loss per character |
+|---|---|---|---|---|---|
+| Tiny Shakespeare (1.1M characters) | `char` | 1.00 | 3,000 | 1.476 | **1.476** |
+| | `bpe`, 512 tokens | 1.91 | 1,500 | 2.865 | 1.497 |
+| | `bpe`, 1,024 tokens | 2.36 | 750 | 3.534 | 1.500 |
+| WikiText-2 (10.4M characters) | `char` | 1.00 | 4,000 | 1.373 | 1.373 |
+| | `bpe`, 1,024 tokens | 2.50 | 4,000 | 3.089 | **1.237** |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/tokenizers_dark.png">
+  <img alt="Two line charts of validation loss per character over training steps. On Tiny Shakespeare the two bpe models fall faster than the char model but stop improving early, at 1.500 (step 750, 1,024 tokens) and 1.497 (step 1,500, 512 tokens), while the char model keeps falling to 1.476 at step 3,000. On WikiText-2 the bpe model with 1,024 tokens is below the char model at every step and ends at 1.237 against 1.373 after 4,000 steps, both still falling." src="docs/figures/tokenizers.png">
+</picture>
+
+- **On a small text, the characters win, narrowly.** The bpe models learn faster at first: a token carries about two characters, so the same 128 tokens of context reach twice as far back. But they also have less to learn from, since the same text is only 411,000 tokens of the 1,024-token vocabulary. They start to memorize it after 750 and 1,500 steps, and the character model, which keeps improving until step 3,000, ends slightly ahead.
+- **On ten times more text, bpe wins clearly.** There is enough text for the bigger vocabulary, nothing overfits within 4,000 steps, and the bpe model predicts the same text 10% better per character (1.237 against 1.373).
+- `byte` is not in the table because on plain ASCII text like these two it makes exactly the tokens of `char`, one per character. It differs on text with other characters, which it can always encode.
+
+Each run is `configs/example/pretrain.json` or `configs/example/pretrain_wikitext.json` with `--set tokenizer=bpe vocab_size=...`, and took between 45 minutes and two hours on a single CPU core. Their logs are in `checkpoints/example/experiments/`.
+
+A model's loss is measured per token, and a bpe token is several characters long, so the losses of models with different tokenizers can't be compared directly. `val_loss_per_char`, the loss per token divided by the characters per token of the validation text, can: it says how well the model predicts the same text, whatever it is cut into.
 
 ### The model and the training run
 
@@ -122,10 +143,20 @@ Training uses the GPU automatically when there is one (`device` defaults to `aut
 
 ## See the results
 
-While it trains, a run prints its training and validation loss at every evaluation and appends them to `<out_path>.metrics.jsonl`; at the end it prints a sample of what the model writes. `results` then compares any number of trained models:
+While it trains, a run prints its training and validation loss at every evaluation and appends them to the `*.metrics.jsonl` file next to its checkpoint; at the end it prints a sample of what the model writes. `results` then compares any number of trained models, here the five of the table above:
 
 ```bash
-python -m charlm results runs/*.pt --data data/input.txt --plot runs/curves.png
+python -m charlm results runs/shakespeare_char.pt runs/shakespeare_bpe512.pt runs/shakespeare_bpe1024.pt \
+    checkpoints/example/wikitext.pt runs/wikitext_bpe1024.pt
+```
+
+```
+model                            stage     data           tokenizer  vocab  params  step  val loss  per char
+runs/shakespeare_char.pt         pretrain  input.txt      char       100    1.84M   3000  1.476     1.476
+runs/shakespeare_bpe512.pt       pretrain  input.txt      bpe        512    2.00M   1500  2.865     1.497
+runs/shakespeare_bpe1024.pt      pretrain  input.txt      bpe        1024   2.20M   750   3.534     1.500
+checkpoints/example/wikitext.pt  pretrain  wikitext2.txt  char       100    1.84M   4000  1.373     1.373
+runs/wikitext_bpe1024.pt         pretrain  wikitext2.txt  bpe        1024   2.20M   4000  3.089     1.237
 ```
 
 - `val loss` is the loss per token on the model's own validation text, and `per char` the same per character, which is the column to compare models with different tokenizers by.
@@ -137,11 +168,41 @@ python -m charlm results runs/*.pt --data data/input.txt --plot runs/curves.png
 
 ## Fine-tune a model on new text
 
-`finetune` continues training a trained model (`init_from`) on new text. The model keeps its tokenizer and its size; the options are those of `pretrain`, with a lower learning rate and fewer steps by default.
+`finetune` continues training a trained model (`init_from`) on new text. The model keeps its tokenizer and its size; the options are those of `pretrain`, with fewer steps by default (1,000).
 
 ```bash
 python -m charlm finetune --set init_from=runs/wiki.pt data_path=data/input.txt out_path=runs/wiki_shakespeare.pt
 ```
+
+**How much does the base model help?** `checkpoints/example/wikitext.pt` is the example model trained on WikiText-2 (`configs/example/pretrain_wikitext.json`), and `configs/example/finetune.json` fine-tunes it on Tiny Shakespeare for 1,000 steps, about half an hour on one CPU core:
+
+```bash
+python -m charlm finetune --config configs/example/finetune.json     # -> runs/wikitext_shakespeare.pt
+python -m charlm results checkpoints/example/wikitext.pt runs/wikitext_shakespeare.pt runs/char.pt \
+    --data data/input.txt data/wikitext2.txt
+```
+
+The table has that run, the same run with two lower learning rates, and `runs/char.pt` of the quick start, which was trained on Shakespeare alone. Each loss is per character, on the held-out last 10% of the text:
+
+| model | steps on Shakespeare | loss on Shakespeare | loss on WikiText-2 |
+|---|---|---|---|
+| the WikiText-2 model, before fine-tuning | 0 | 2.402 | **1.381** |
+| fine-tuned, `learning_rate=1e-4` | 1,000 | 1.549 | 1.764 |
+| fine-tuned, `learning_rate=3e-4` (the default) | 1,000 | 1.488 | 1.943 |
+| fine-tuned, `learning_rate=1e-3` (`finetune.json`) | 1,000 | **1.466** | 2.308 |
+| trained on Shakespeare from scratch, `learning_rate=1e-3` | 3,000 | 1.487 | 3.218 |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/finetuning_dark.png">
+  <img alt="Line chart of validation loss per character on Tiny Shakespeare over training steps. The model fine-tuned from the WikiText-2 model starts at 2.41 before any training, falls to 1.65 within 100 steps and ends at 1.464 at step 1,000. The model trained from scratch is at 2.02 after 250 steps and 1.62 after 1,000, and its best checkpoint is 1.476 at step 3,000." src="docs/figures/finetuning.png">
+</picture>
+
+- **It starts ahead.** The WikiText-2 model has never seen a play, and its loss on Shakespeare is 2.40. But it knows English, and 100 steps bring it to 1.65, where the model trained from scratch only gets between its 750th and 1,000th step.
+- **It gets there in a third of the steps.** 1.466 after 1,000 steps, against 1.487 for the best checkpoint of the model trained from scratch, at step 3,000. Each number is a single run, so the gap of 0.02 says little by itself; the saving in steps is the result.
+- **The learning rate decides how much it forgets.** The more the model moves towards Shakespeare, the more WikiText it loses: at `1e-4` its WikiText loss rises from 1.38 to 1.76, at `1e-3` to 2.31. That is still far below the 3.22 of a model that never saw WikiText. The default, `3e-4`, is in between; set it lower to keep more of the base model and higher to fit the new text.
+- **It helps most when the new text is small.** With only the first 100,000 characters of Shakespeare, a model trained from scratch starts to memorize them after 500 steps and reaches 2.25 on the held-out Shakespeare. The WikiText-2 model fine-tuned on the same 100,000 characters reaches 1.96 (2.40 before fine-tuning). Here the lower learning rates were the better ones: 1.97 at `1e-4`, 1.96 at `3e-4` and 2.10 at `1e-3`.
+
+The curves in the figure are the losses logged during training, each estimated from 50 random batches of the validation text. The table measures the whole held-out part, so its numbers differ a little. The logs of all of these runs are in `checkpoints/example/experiments/`.
 
 A model with a `byte` or `bpe` tokenizer can be fine-tuned on any text. A `char` model only knows the characters of the text it was pretrained on (plus the rest of printable ASCII), and `finetune` says so if the new text has others; `prepare-data files` cleans text to ASCII.
 
