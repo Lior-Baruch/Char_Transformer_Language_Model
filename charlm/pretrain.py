@@ -72,9 +72,13 @@ def load_splits(paths, tokenizer, val_fraction, max_val_chars):
 
 
 def chars_per_token(tokenizer, data, sample=1_000_000):
-    """ how many characters a token stands for on average, measured on the first tokens of data """
-    ids = data[:sample].tolist()
-    return len(tokenizer.decode(ids)) / len(ids)
+    """ how many characters a token stands for on average. Data with more than sample tokens is measured on
+    100 pieces spread evenly over it, so every file of a corpus counts """
+    if len(data) <= sample:
+        return len(tokenizer.decode(data.tolist())) / len(data)
+    piece = sample // 100
+    starts = torch.linspace(0, len(data) - piece, 100).long().tolist()
+    return sum(len(tokenizer.decode(data[s:s + piece].tolist())) for s in starts) / (100 * piece)
 
 
 def pretrain(cfg):

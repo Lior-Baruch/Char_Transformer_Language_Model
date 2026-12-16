@@ -65,11 +65,13 @@ def join_wikitext(text):
     """ WikiText puts spaces around punctuation ("role @-@ playing game , lit . the end") and at the start of
     every line; this joins it back into ordinary text ("role-playing game, lit. the end") """
     text = re.sub(r" @([-,.])@ ", r"\1", text)  # 1 @,@ 000 -> 1,000
-    text = re.sub(r" ([,.;:!?)\]%])", r"\1", text)  # game , -> game,
+    text = re.sub(r" ([,.;:!?)\]%])(?!\w)", r"\1", text)  # game , -> game, (but not a .69 caliber -> a.69 caliber)
     text = re.sub(r"([(\[$]) ", r"\1", text)  # ( lit -> (lit
     text = re.sub(r"(?<=\w) '(?=\w)", "'", text)  # don 't -> don't, it 's -> it's
-    text = re.sub(r'" ([^"\n]*?) "', r'"\1"', text)  # " quoted " -> "quoted"
-    return re.sub(r"^ | +$", "", text, flags=re.M)
+    # " quoted " -> "quoted", only in lines where the quotes pair up (a lone inch mark would shift every pair)
+    lines = [re.sub(r'" ([^"]*?) "', r'"\1"', line) if line.count('"') % 2 == 0 else line
+             for line in text.split('\n')]
+    return re.sub(r"^ | +$", "", '\n'.join(lines), flags=re.M)
 
 
 class _Writer:

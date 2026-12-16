@@ -841,6 +841,34 @@ def test_text_loss_reads_the_held_out_end_of_a_file(tmp_path):
     row = compare([str(tmp_path / 'm.pt')], [str(tmp_path / 'unicode.txt')])[0]
     assert 'on unicode.txt' not in row and row['stage'] is None
     assert format_table([row]).splitlines()[0].split() == ['model', 'tokenizer', 'vocab', 'params']
+    # two files with the same name get their whole paths as column names, and a missing file is an error
+    (tmp_path / 'other').mkdir()
+    (tmp_path / 'other' / 'text.txt').write_text(text[::-1])
+    files = [str(tmp_path / 'text.txt'), str(tmp_path / 'other' / 'text.txt')]
+    row = compare([str(tmp_path / 'm.pt')], files)[0]
+    assert row[f'on {files[0]}'] == pytest.approx(expected, rel=1e-5) and row[f'on {files[1]}'] != row[f'on {files[0]}']
+    with pytest.raises(SystemExit, match='not one'):
+        compare([str(tmp_path / 'm.pt')], [str(tmp_path / 'missing.txt')])
+
+
+def test_characters_per_token_and_the_note_for_a_small_held_out_part(tmp_path, capsys):
+    from charlm.pretrain import chars_per_token
+    byte = train_tokenizer('byte', [])
+    data = torch.tensor(byte.encode_text('a' * 20_000 + 'é' * 10_000))  # 40,000 bytes for 30,000 characters
+    assert chars_per_token(byte, data) == 0.75
+    # a big split is sampled all over, not only at its start (where every token here is a whole character)
+    assert chars_per_token(byte, data, sample=4000) == pytest.approx(0.75, rel=0.03)
+    # a model that held out less than results measures gets a note, since the number may include training text
+    text = tmp_path / 'text.txt'
+    text.write_text(open(CORPUS).read()[:50_000])
+    options = [f'data_path={text}', 'model.n_embd=16', 'model.n_head=2', 'model.n_layer=1', 'model.block_size=32',
+               'batch_size=4', 'eval_iters=2', 'max_iters=1', 'sample_tokens=0', 'device=cpu']
+    for name, extra in [('usual', []), ('small', ['val_fraction=0.02']), ('capped', ['max_val_chars=500'])]:
+        pretrain(load_config(PretrainConfig, None, options + extra + [f'out_path={tmp_path / name}.pt']))
+    capsys.readouterr()
+    compare([str(tmp_path / f'{name}.pt') for name in ('usual', 'small', 'capped')], [str(text)])
+    notes = [line for line in capsys.readouterr().out.splitlines() if line.startswith('note:')]
+    assert len(notes) == 2 and 'small.pt' in notes[0] and 'capped.pt' in notes[1]
 
 
 def test_results_plot_draws_the_loss_curves(tmp_path, capsys):
@@ -887,7 +915,10 @@ def test_wikitext_spacing_is_joined_back():
     from charlm.datasets import join_wikitext
     raw = (' = Valkyria Chronicles = \n'
            ' The game , a role @-@ playing " sequel " ( lit . the third ) , sold 1 @,@ 000 copies for $ 3 @.@ 5 . \n'
-           " It 's the series ' best ; players don 't agree . \n")
+           " It 's the series ' best ; players don 't agree . \n"
+           ' A 12 " gun of .69 caliber , called " Big Bertha " . \n')
     assert join_wikitext(raw) == ('= Valkyria Chronicles =\n'
                                   'The game, a role-playing "sequel" (lit. the third), sold 1,000 copies for $3.5.\n'
-                                  "It's the series ' best; players don't agree.\n")
+                                  "It's the series ' best; players don't agree.\n"
+                                  # an odd number of quotes can't be paired, so that line keeps their spacing
+                                  'A 12 " gun of .69 caliber, called " Big Bertha ".\n')

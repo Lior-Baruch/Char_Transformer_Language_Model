@@ -20,11 +20,14 @@ from .training import metrics_path
 SERIES_COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647']
 
 
+VAL_FRACTION, MAX_TOKENS = 0.1, 1_000_000  # the part of a text file that text_loss measures
+
+
 @torch.no_grad()
-def text_loss(model, tokenizer, path, val_fraction=0.1, max_tokens=1_000_000, batch_size=64):
-    """ the model's loss per character on the end of a text file: its last val_fraction, which training holds out
-    by default, up to max_tokens tokens. The text is read in consecutive windows of block_size tokens """
-    data = load_splits([path], tokenizer, val_fraction, max_tokens)['val'].long()
+def text_loss(model, tokenizer, path, batch_size=64):
+    """ the model's loss per character on the end of a text file: the last 10% of its tokens, which is what
+    training holds out by default, up to a million tokens. It is read in consecutive windows of block_size tokens """
+    data = load_splits([path], tokenizer, VAL_FRACTION, MAX_TOKENS)['val'].long()
     T = model.config.block_size
     n = (len(data) - 1) // T  # whole windows
     if n == 0:
@@ -42,10 +45,22 @@ def text_loss(model, tokenizer, path, val_fraction=0.1, max_tokens=1_000_000, ba
 def compare(paths, data_paths=(), device='cpu'):
     """ one row (a dict) per checkpoint: what it is, how it did in training, and its loss per character on the
     held-out end of each text file in data_paths """
+    for data in data_paths:
+        if not os.path.isfile(data):
+            raise SystemExit(f"error: --data takes text files, and {data} is not one")
+    # the column of a text file is named after the file, or after its whole path when two files share a name
+    names = [os.path.basename(data) for data in data_paths]
+    columns = {data: f"on {name if names.count(name) == 1 else data}" for data, name in zip(data_paths, names)}
     rows = []
     for path in paths:
         model, tokenizer, meta = load_checkpoint(path, device)
-        trained_on = meta.get('config', {}).get('data_path')
+        config = meta.get('config', {})
+        trained_on = config.get('data_path')
+        if data_paths and (config.get('val_fraction', VAL_FRACTION) < VAL_FRACTION
+                           or 0 < config.get('max_val_chars', 0) < MAX_TOKENS):
+            print(f"note: {path} held out less of its training text than is measured here (val_fraction "
+                  f"{config.get('val_fraction')}, max_val_chars {config.get('max_val_chars')}); on a file it "
+                  f"trained on, part of the measured text is text it has seen")
         row = {
             'model': path,
             'stage': meta.get('stage'),
@@ -62,7 +77,7 @@ def compare(paths, data_paths=(), device='cpu'):
             row['per char'] = meta.get('val_loss')  # saved when every tokenizer was a char tokenizer
         for data in data_paths:
             try:
-                row[f"on {os.path.basename(data)}"] = text_loss(model, tokenizer, data)
+                row[columns[data]] = text_loss(model, tokenizer, data)
             except ValueError as e:  # e.g. the text has a character that the model's char tokenizer lacks
                 print(f"note: {path} can't be measured on {data}: {e}")
         rows.append(row)
@@ -95,9 +110,11 @@ def plot_curves(rows, out):
         import matplotlib.pyplot as plt
     except ImportError:
         raise SystemExit("--plot needs matplotlib: pip install matplotlib") from None
-    paths = [row['model'] for row in rows if row['stage'] in ('pretrain', 'finetune')]
+    paths = [row['model'] for row in rows if row['stage'] in ('pretrain', 'finetune')
+             and os.path.exists(metrics_path(row['model']))]  # a checkpoint may have been moved without its log
     if not paths:
-        print("note: nothing to plot; --plot draws the loss curves of pretrain and finetune runs")
+        print("note: nothing to plot; --plot draws the loss curves of pretrain and finetune runs, from the "
+              "*.metrics.jsonl file next to each checkpoint")
         return
     if len(paths) > len(SERIES_COLORS):
         print(f"note: plotting the first {len(SERIES_COLORS)} of {len(paths)} runs; more lines can't be told apart")
