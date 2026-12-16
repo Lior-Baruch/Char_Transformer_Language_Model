@@ -11,12 +11,12 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .checkpoint import load_checkpoint
-from .pretrain import TextConfig, train_on_text
+from .pretrain import TrainingArguments, train_on_text
 from .training import check_init_from, resolve_device, set_seed, skip_if_finished
 
 
 @dataclass
-class FinetuneConfig(TextConfig):
+class FinetuneConfig(TrainingArguments):
     init_from: str = "checkpoints/base.pt"  # the trained model to start from
     out_path: str = "checkpoints/finetuned.pt"
     max_iters: int = 1000  # a trained model needs far fewer steps than a new one
@@ -28,13 +28,13 @@ class FinetuneConfig(TextConfig):
 
 
 def finetune(cfg, on_eval=None):
-    """ trains cfg.init_from further on cfg.data_path, keeps the checkpoint with the lowest val loss,
-    returns (model, tokenizer). on_eval(row, model, tokenizer) is called at every evaluation, as in pretrain """
+    """ the finetune command: trains the model saved at cfg.init_from further on cfg.data_path and returns
+    (model, tokenizer). on_eval is as in train_on_text """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
-    done = skip_if_finished(cfg, device)
-    if done:
-        return done
+    if skip_if_finished(cfg):
+        return load_checkpoint(cfg.out_path, device)[:2]
     check_init_from(cfg.init_from)
     model, tokenizer, _ = load_checkpoint(cfg.init_from, device, dropout=cfg.dropout)
-    return train_on_text(cfg, model, tokenizer, device, stage='finetune', on_eval=on_eval)
+    train_on_text(cfg, model, tokenizer, device, on_eval)
+    return model, tokenizer

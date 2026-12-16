@@ -28,9 +28,9 @@ from .evaluation import evaluate_tasks
 from .model import token_logprobs
 from .reasoning import format_response
 from .tasks import VERIFIABLE_TASKS, TaskSuite, eval_tasks, score
-from .training import (MetricsLogger, TrainConfig, check_init_from, clear_state, load_state, make_optimizer,
-                       metrics_path, optimizer_step, resolve_device, save_state, set_seed, setup_precision,
-                       skip_if_finished, state_path)
+from .training import (MetricsLogger, TrainConfig, check_init_from, clear_state, freeze_reference, load_reference,
+                       load_state, make_optimizer, metrics_path, optimizer_step, resolve_device, save_state,
+                       set_seed, setup_precision, skip_if_finished, state_path)
 
 
 @dataclass
@@ -138,20 +138,27 @@ def validate(model, pairs, ref_chosen, ref_rejected, cfg, pad_id, device):
 
 
 def dpo(cfg, on_eval=None):
-    """ trains cfg.init_from with DPO, saves the final model, returns (model, tokenizer).
-    on_eval(row, model, tokenizer) is called at every evaluation, as in pretrain """
+    """ the dpo command: trains the model saved at cfg.init_from with DPO and returns (model, tokenizer).
+    on_eval is as in train_dpo """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
-    done = skip_if_finished(cfg, device)
-    if done:
-        return done
+    if skip_if_finished(cfg):
+        return load_checkpoint(cfg.out_path, device)[:2]
     check_init_from(cfg.init_from)
     model, tokenizer, _ = load_checkpoint(cfg.init_from, device, dropout=cfg.dropout)
-    ref_model, ref_tokenizer, _ = load_checkpoint(cfg.ref_from or cfg.init_from, device, dropout=0.0)
-    if ref_tokenizer.to_dict() != tokenizer.to_dict():
-        raise ValueError("the reference model's tokenizer differs from the policy's, so their "
-                         "log-probabilities can't be compared")
-    ref_model.eval().requires_grad_(False)
+    ref_model = load_reference(cfg.ref_from or cfg.init_from, tokenizer, device)
+    train_dpo(cfg, model, tokenizer, device, on_eval, ref_model)
+    return model, tokenizer
+
+
+def train_dpo(cfg, model, tokenizer, device, on_eval=None, ref_model=None):
+    """ the training loop of DPO. Saves the final model to cfg.out_path and returns the checkpoint's metadata.
+    ref_model is the frozen reference; None compares the model with itself as it is before training.
+    on_eval(row, model, tokenizer) is called at every evaluation with the metrics just logged """
+    if cfg.dropout is not None:
+        model.set_dropout(cfg.dropout)
+    model.train()
+    ref_model = freeze_reference(model, ref_model)
     scaler = setup_precision(cfg, device, model, ref_model)
     reasoning = tokenizer.has_reasoning_tokens if cfg.reasoning is None else cfg.reasoning
     suite = TaskSuite(load_text(cfg.corpus_path), phrasings=cfg.phrasings)
@@ -163,7 +170,7 @@ def dpo(cfg, on_eval=None):
     elif resuming and os.path.exists(pairs_path):
         rows = read_jsonl(pairs_path)  # the pairs built before the interruption
     else:
-        print(f"building {cfg.n_pairs} preference pairs from {cfg.init_from}'s own mistakes...")
+        print(f"building {cfg.n_pairs} preference pairs from the model's own mistakes...")
         rows = build_preference_pairs(model, tokenizer, suite, cfg.n_pairs, cfg.tasks, cfg.samples_per_prompt,
                                       cfg.sample_temperature, cfg.max_new_tokens, seed=cfg.seed, reasoning=reasoning)
         write_jsonl(pairs_path, rows)
@@ -215,8 +222,8 @@ def dpo(cfg, on_eval=None):
         train_stats.append({'loss': loss.item(), 'reward_acc': stats['reward_acc'],
                             'chosen_reward': stats['chosen_reward'], 'rejected_reward': stats['rejected_reward']})
 
-    save_checkpoint(cfg.out_path, model, tokenizer, {'stage': 'dpo', 'iter': cfg.max_iters, **metrics,
-                                                     'config': to_dict(cfg), 'finished': True})
+    meta = {'stage': 'dpo', 'iter': cfg.max_iters, **metrics, 'config': to_dict(cfg), 'finished': True}
+    save_checkpoint(cfg.out_path, model, tokenizer, meta)
     clear_state(cfg.out_path)
     print(f"saved model to {cfg.out_path}")
-    return model, tokenizer
+    return meta

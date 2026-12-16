@@ -14,7 +14,7 @@ import torch
 from .checkpoint import load_checkpoint
 from .data import read_jsonl
 from .pretrain import load_splits
-from .training import metrics_path
+from .training import metrics_path, resolve_device
 
 # line colors for the chart, in an order that keeps neighbours apart for colorblind readers
 SERIES_COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647']
@@ -33,7 +33,7 @@ def text_loss(model, tokenizer, path, batch_size=64):
     if n == 0:
         raise ValueError(f"the held-out end of {path} is shorter than the model's block_size {T}")
     x, y = data[:n * T].view(n, T), data[1:n * T + 1].view(n, T)  # the targets are the inputs shifted by one
-    device = next(model.parameters()).device
+    device = model.device
     model.eval()
     total = 0.0  # summed over every predicted token
     for i in range(0, n, batch_size):
@@ -42,9 +42,10 @@ def text_loss(model, tokenizer, path, batch_size=64):
     return total / len(tokenizer.decode(y.flatten().tolist()))
 
 
-def compare(paths, data_paths=(), device='cpu'):
+def compare(paths, data_paths=(), device='auto'):
     """ one row (a dict) per checkpoint: what it is, how it did in training, and its loss per character on the
-    held-out end of each text file in data_paths """
+    held-out end of each text file in data_paths. format_table(rows) is the table to print """
+    device = resolve_device(device)
     for data in data_paths:
         if not os.path.isfile(data):
             raise SystemExit(f"error: --data takes text files, and {data} is not one")

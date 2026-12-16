@@ -100,6 +100,34 @@ class Transformer(nn.Module):
         # mixed precision: None computes in float32; torch.bfloat16 or torch.float16 runs the forward pass under
         # torch.autocast (set by the trainers from their precision option; not saved in checkpoints)
         self.autocast_dtype = None
+        self.trained = False  # True once the model was trained or loaded: training it again is fine-tuning
+
+    @classmethod
+    def from_pretrained(cls, path, device='auto', dropout=None):
+        """ the model saved at path by a trainer or save_pretrained, ready to use (in eval mode; a trainer
+        switches it to training). Tokenizer.from_pretrained(path) is its tokenizer.
+        dropout replaces the saved dropout rate, e.g. 0.0 before fine-tuning on a lot of text """
+        from .checkpoint import load_checkpoint  # imported here because these modules import this one
+        from .training import resolve_device
+        return load_checkpoint(path, resolve_device(device), dropout)[0].eval()
+
+    def save_pretrained(self, path, tokenizer):
+        """ save the model and its tokenizer in one file, for from_pretrained """
+        from .checkpoint import save_checkpoint
+        save_checkpoint(path, self, tokenizer)
+
+    @property
+    def device(self):
+        return self.token_embedding.weight.device
+
+    def set_dropout(self, dropout):
+        """ change the dropout rate of every layer """
+        self.config.dropout = dropout
+        for module in self.modules():
+            if isinstance(module, nn.Dropout):
+                module.p = dropout
+            elif isinstance(module, CausalSelfAttention):
+                module.attn_dropout = dropout
 
     @staticmethod
     def _init_weights(module):

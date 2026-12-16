@@ -47,7 +47,7 @@ def sample_replies(model, tokenizer, prompts, num_samples=1, max_new_tokens=64, 
     """ for each prompt, num_samples replies as (reply token ids, reply text).
     The token ids include the final <|end|> if the model produced one; the text never does.
     Prompts of the same length are batched together, so no padding is needed. """
-    device = next(model.parameters()).device
+    device = model.device
     encoded = [format_prompt(tokenizer, p) for p in prompts]
     by_length = defaultdict(list)
     for i, ids in enumerate(encoded):

@@ -1,8 +1,7 @@
 """Watching and trying models in a Jupyter notebook (notebooks/playground.ipynb shows all of it).
 
     chart = LivePlot(prompt='ROMEO:')
-    model, tokenizer = pretrain(cfg, on_eval=chart.track('char'))  # the chart redraws at every evaluation
-    stream(model, tokenizer, 'ROMEO:')            # prints the text while the model writes it
+    Trainer(model, tokenizer, args, on_eval=chart.track('char')).train()  # the chart redraws at every evaluation
     next_tokens(model, tokenizer, 'ROMEO:\\nWha')  # a chart of what the model expects next
     playground(model, tokenizer)                  # a text box, sliders and a button
     chat_box(model, tokenizer)                    # the same for a chat model
@@ -12,7 +11,6 @@ Needs matplotlib, and ipywidgets for the last two: pip install -e ".[notebook]"
 import html
 import io
 import math
-import time
 
 import torch
 from IPython.display import HTML, Image, display
@@ -20,6 +18,7 @@ from matplotlib.figure import Figure
 from torch.nn import functional as F
 
 from .chat import chat
+from .pipelines import TextGenerationPipeline
 from .results import SERIES_COLORS
 from .training import _get_rng_states, _set_rng_states
 
@@ -52,35 +51,6 @@ def _text_block(title, text):
                 f'<pre style="white-space: pre-wrap; margin-top: 4px">{html.escape(text)}</pre>')
 
 
-def sample(model, tokenizer, prompt='\n', max_new_tokens=200, temperature=0.8, top_k=None):
-    """ the prompt and what the model writes after it, as text. torch's random numbers are left as they were
-    found, so sampling in the middle of a training run doesn't change the run """
-    rng = _get_rng_states()
-    idx = torch.tensor([tokenizer.encode(prompt or '\n')], device=next(model.parameters()).device)
-    out = model.generate(idx, max_new_tokens, temperature, top_k)
-    _set_rng_states(rng)
-    return tokenizer.decode(out[0].tolist())
-
-
-def stream(model, tokenizer, prompt='\n', max_new_tokens=500, temperature=0.8, top_k=None):
-    """ print the prompt and what the model writes after it, token by token while it is being written """
-    idx = torch.tensor([tokenizer.encode(prompt or '\n')], device=next(model.parameters()).device)
-    shown, flushed = tokenizer.decode(idx[0].tolist()), time.time()
-    print(shown, end='', flush=True)
-
-    def show(idx):
-        nonlocal shown, flushed
-        text = tokenizer.decode(idx[0].tolist())
-        if text.endswith('\ufffd'):  # a byte or bpe token can be part of a character: wait for the rest of it
-            return
-        due = time.time() - flushed > 0.03  # a fast model writes more tokens than a notebook can show one by one
-        print(text[len(shown):], end='', flush=due)
-        shown, flushed = text, time.time() if due else flushed
-
-    model.generate(idx, max_new_tokens, temperature, top_k, on_token=show)
-    print(flush=True)
-
-
 @torch.no_grad()
 def next_tokens(model, tokenizer, prompt, top=10, temperature=1.0):
     """ a bar chart of the tokens the model finds most likely to come after prompt.
@@ -88,7 +58,7 @@ def next_tokens(model, tokenizer, prompt, top=10, temperature=1.0):
     ids = tokenizer.encode(prompt)[-model.config.block_size:]
     was_training = model.training
     model.eval()
-    logits, _ = model(torch.tensor([ids], device=next(model.parameters()).device))
+    logits, _ = model(torch.tensor([ids], device=model.device))
     model.train(was_training)
     probs, tokens = F.softmax(logits[0, -1].float() / temperature, dim=-1).topk(min(top, logits.shape[-1]))
     probs, labels = probs.tolist()[::-1], [repr(tokenizer.token_text(i)) for i in tokens.tolist()][::-1]
@@ -132,7 +102,9 @@ class LivePlot:
                 points.append((row['step'], row[self.metric]))
                 chart.update(self._draw())
             if text is not None:
-                written = sample(model, tokenizer, self.prompt, self.sample_tokens)
+                rng = _get_rng_states()  # sampling in the middle of a run must not change the rest of the run
+                written = TextGenerationPipeline(model, tokenizer)(self.prompt, self.sample_tokens)
+                _set_rng_states(rng)
                 text.update(_text_block(f"{name}, after {row['step']:,} steps:", written))
 
         return on_eval
@@ -173,11 +145,12 @@ def playground(model, tokenizer, prompt='ROMEO:'):
     length = widgets.IntSlider(value=400, min=50, max=2000, step=50, description='tokens', style=wide)
     button = widgets.Button(description='Write', button_style='primary')
     output = widgets.Output()
+    generate = TextGenerationPipeline(model, tokenizer)
 
     def write(_=None):
         output.clear_output()
         with output:
-            stream(model, tokenizer, box.value, length.value, temperature.value, top_k.value or None)
+            generate.stream(box.value, length.value, temperature.value, top_k.value or None)
 
     button.on_click(write)
     display(widgets.VBox([box, widgets.HBox([temperature, top_k, length, button]), output]))

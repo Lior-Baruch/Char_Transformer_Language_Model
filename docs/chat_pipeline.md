@@ -19,15 +19,54 @@ With `reasoning: true`, SFT also teaches the model to work out math problems ste
 
 ## Running it
 
-Chat with the example models, or compare them on held-out prompts:
+Chat with the example models, or measure them on held-out prompts:
+
+```python
+from charlm import TaskSuite, Tokenizer, Transformer, evaluate_tasks, pipeline
+
+ask = pipeline("chat", "checkpoints/example/grpo.pt")
+print(ask("Reverse the word: prince"))  # ecnirp
+
+model = Transformer.from_pretrained("checkpoints/example/grpo.pt")
+tokenizer = Tokenizer.from_pretrained("checkpoints/example/grpo.pt")
+examples = TaskSuite(open("data/input.txt").read()).eval_set(200)  # 200 held-out prompts per task
+print(evaluate_tasks(model, tokenizer, examples))                  # {'acc': ..., 'acc/reverse': ..., 'acc/add': ...}
+```
+
+Train the stages yourself. Each has a trainer and an options class, and `load_config` reads the options of the example models from `configs/example/`. SFT starts from the base model, and DPO and GRPO each start from the SFT model (two alternative ways to improve it):
+
+```python
+from charlm import (DPOConfig, DPOTrainer, GRPOConfig, GRPOTrainer, SFTConfig, SFTTrainer,
+                    Tokenizer, Transformer, load_config)
+
+model = Transformer.from_pretrained("checkpoints/example/base.pt")
+tokenizer = Tokenizer.from_pretrained("checkpoints/example/base.pt")
+args = load_config(SFTConfig, "configs/example/sft.json")
+args.out_path = "runs/sft.pt"
+SFTTrainer(model, tokenizer, args).train()
+
+model = Transformer.from_pretrained("runs/sft.pt")  # the tokenizer stays the same
+args = load_config(DPOConfig, "configs/example/dpo.json")
+args.out_path = "runs/dpo.pt"
+DPOTrainer(model, tokenizer, args).train()
+
+model = Transformer.from_pretrained("runs/sft.pt")
+args = load_config(GRPOConfig, "configs/example/grpo.json")
+args.out_path = "runs/grpo.pt"
+GRPOTrainer(model, tokenizer, args).train()
+```
+
+A trainer trains the model it is given, so the `init_from` line of these config files is not used here. Every other option is a field of `args`: `args.kl_coef = 0` or `args.group_size = 16` before `train()` makes a quick experiment.
+
+### The same from the command line
+
+The example models and every number on this page were produced with the commands, which read the same config files:
 
 ```bash
 python -m charlm chat --model checkpoints/example/grpo.pt "Reverse the word: prince"
 python -m charlm chat --model checkpoints/example/sft.pt          # interactive
 python -m charlm eval --model checkpoints/example/sft.pt checkpoints/example/dpo.pt checkpoints/example/grpo.pt --show 2
 ```
-
-Train the whole pipeline yourself. SFT starts from `base.pt`, and DPO and GRPO each start from `sft.pt` (two alternative ways to improve it):
 
 ```bash
 python -m charlm pretrain --config configs/example/pretrain.json   # ~35 min on 4 CPU cores
@@ -45,7 +84,7 @@ python -m charlm dpo      --config configs/example/dpo.json  --set init_from=run
 python -m charlm grpo     --config configs/example/grpo.json --set init_from=runs/sft.pt out_path=runs/grpo.pt
 ```
 
-Any config option can be overridden from the command line, which makes quick experiments easy:
+Any config option can be overridden from the command line:
 
 ```bash
 python -m charlm grpo --config configs/example/grpo.json --set kl_coef=0 group_size=16 out_path=runs/grpo_nokl.pt

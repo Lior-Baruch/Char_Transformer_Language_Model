@@ -36,9 +36,27 @@ def load_checkpoint(path, device='cpu', dropout=None):
     model = Transformer(config)
     model.load_state_dict(ckpt['state_dict'])
     model.to(device)
+    model.trained = True
     tokenizer = tokenizer_from_dict(ckpt['tokenizer'])
     assert tokenizer.vocab_size == config.vocab_size, f"{path}: the tokenizer and the model disagree on the vocabulary"
     return model, tokenizer, ckpt['meta']
+
+
+def load_into(path, model, tokenizer):
+    """ load the checkpoint at path into an existing model and tokenizer, and return its metadata. Training ends
+    with this: the model it was given becomes the best one it saved """
+    ckpt = torch.load(path, map_location=model.device, weights_only=True)
+    config, saved = ModelConfig(**ckpt['model_config']), tokenizer_from_dict(ckpt['tokenizer'])
+    # what training may have changed besides the weights: SFT adds the reasoning tokens, and a stage can set dropout
+    tokenizer.add_special_tokens(saved.special_tokens)
+    model.resize_vocab(tokenizer.vocab_size)
+    model.set_dropout(config.dropout)
+    if tokenizer.to_dict() != saved.to_dict() or model.config != config:
+        raise ValueError(f"{path} holds another model or tokenizer than the one being trained; "
+                         f"delete it, or choose another out_path")
+    model.load_state_dict(ckpt['state_dict'])
+    model.trained = True
+    return ckpt['meta']
 
 
 def mark_finished(path):
@@ -48,7 +66,6 @@ def mark_finished(path):
     atomic_save(ckpt, path)
 
 
-def is_finished(path):
-    """ whether path is a checkpoint whose training run completed """
-    return (os.path.exists(path)
-            and torch.load(path, map_location='cpu', weights_only=True)['meta'].get('finished', False))
+def load_meta(path):
+    """ a checkpoint's metadata: its stage, step, metrics, the config of its run and whether the run finished """
+    return torch.load(path, map_location='cpu', weights_only=True)['meta']

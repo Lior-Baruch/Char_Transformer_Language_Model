@@ -14,7 +14,7 @@ from typing import List, Optional
 import torch
 
 from .chat import encode_chat_example, sample_replies
-from .checkpoint import load_checkpoint, mark_finished, save_checkpoint
+from .checkpoint import load_checkpoint, load_into, mark_finished, save_checkpoint
 from .config import to_dict
 from .data import load_text, pad_batch, read_jsonl
 from .evaluation import evaluate_tasks
@@ -46,7 +46,7 @@ class SFTConfig(TrainConfig):
     eval_per_task: int = 50  # held-out examples per evaluated task for measuring accuracy (0 = skip)
     max_new_tokens: int = 64  # reply length limit when evaluating (reasoning replies need ~100)
     patience: int = 3  # stop after this many evaluations without val loss improvement (0 = never stop early)
-    dropout: Optional[float] = None  # None keeps the base model's dropout rate
+    dropout: Optional[float] = None  # the model's dropout rate while it trains; None keeps the one it has
 
 
 def load_sft_data(cfg, suite):
@@ -96,15 +96,25 @@ def dataset_loss(model, examples, batch_size, pad_id, device):
 
 
 def sft(cfg, on_eval=None):
-    """ fine-tunes cfg.init_from on chat examples, keeps the checkpoint with the lowest val loss,
-    returns (model, tokenizer). on_eval(row, model, tokenizer) is called at every evaluation, as in pretrain """
+    """ the sft command: fine-tunes the model saved at cfg.init_from on chat examples and returns
+    (model, tokenizer). on_eval is as in train_sft """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
-    done = skip_if_finished(cfg, device)
-    if done:
-        return done
+    if skip_if_finished(cfg):
+        return load_checkpoint(cfg.out_path, device)[:2]
     check_init_from(cfg.init_from)
     model, tokenizer, _ = load_checkpoint(cfg.init_from, device, dropout=cfg.dropout)
+    train_sft(cfg, model, tokenizer, device, on_eval)
+    return model, tokenizer
+
+
+def train_sft(cfg, model, tokenizer, device, on_eval=None):
+    """ the training loop of SFT: predict the reply of random chat examples. Saves the checkpoint with the lowest
+    val loss to cfg.out_path, leaves the model with those weights and returns the checkpoint's metadata.
+    on_eval(row, model, tokenizer) is called at every evaluation with the metrics just logged """
+    if cfg.dropout is not None:
+        model.set_dropout(cfg.dropout)
+    model.train()
     suite = TaskSuite(load_text(cfg.corpus_path), phrasings=cfg.phrasings)
     train_pairs, val_pairs = load_sft_data(cfg, suite)
     if cfg.reasoning or any(t in r for _, r in train_pairs + val_pairs for t in REASONING_TOKENS):
@@ -162,10 +172,10 @@ def sft(cfg, on_eval=None):
 
     mark_finished(cfg.out_path)
     clear_state(cfg.out_path)
-    model, tokenizer, _ = load_checkpoint(cfg.out_path, device)
+    meta = load_into(cfg.out_path, model, tokenizer)  # back to the best weights
     print(f"saved best model (val loss {best_val_loss:.4f}) to {cfg.out_path}")
     show = suite.sample(8, cfg.tasks, 'eval', seed=cfg.seed + 2)
     for example, reply in zip(show, sample_replies(model, tokenizer, [e.prompt for e in show], temperature=0.0,
                                                    max_new_tokens=cfg.max_new_tokens)):
         print(f"  {example.prompt!r} -> {reply[0][1]!r}  (expected {example.answer!r})")
-    return model, tokenizer
+    return meta

@@ -44,6 +44,12 @@ class Tokenizer:
     A subclass defines vocab_size, encode_text, decode, add_special_tokens, to_dict and from_dict """
     kind = None  # 'char', 'byte' or 'bpe'
 
+    @staticmethod
+    def from_pretrained(path):
+        """ the tokenizer of the model saved at path """
+        import torch  # only this method needs it: the tokenizers themselves are plain Python
+        return tokenizer_from_dict(torch.load(path, map_location='cpu', weights_only=True)['tokenizer'])
+
     def _set_special(self, special):
         self.special = dict(special)  # special token -> id
         self.special_tokens = list(self.special)
@@ -276,10 +282,16 @@ class BPETokenizer(Tokenizer):
         return cls(d['merges'], d['special_tokens'])
 
 
-def train_tokenizer(kind, texts, vocab_size=1024):
-    """ a new tokenizer of the given kind for texts (an iterable of strings).
+def train_tokenizer(kind, texts=(), vocab_size=1024, files=None):
+    """ a new tokenizer of the given kind for texts (a string or an iterable of strings) or for text files
+    (anything a data_path can be: a file, a directory, a pattern or a list of these).
     char: the default characters plus every character in the texts. byte: always the same 256 bytes.
     bpe: learns vocab_size tokens from the texts """
+    if files is not None:
+        from .data import read_texts  # imported here because data.py imports this module
+        texts = read_texts(files)
+    elif isinstance(texts, str):
+        texts = [texts]
     if kind == 'char':
         chars = set(DEFAULT_CHARS)
         for text in texts:

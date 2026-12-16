@@ -23,9 +23,9 @@ from .evaluation import evaluate_tasks
 from .model import token_logprobs
 from .tasks import VERIFIABLE_TASKS, TaskSuite, eval_tasks, score
 from .tokenizer import END_THINK, THINK
-from .training import (MetricsLogger, TrainConfig, backward, check_init_from, clear_state, load_state,
-                       make_optimizer, metrics_path, optimizer_step, resolve_device, save_state, set_seed,
-                       setup_precision, skip_if_finished)
+from .training import (MetricsLogger, TrainConfig, backward, check_init_from, clear_state, freeze_reference,
+                       load_reference, load_state, make_optimizer, metrics_path, optimizer_step, resolve_device,
+                       save_state, set_seed, setup_precision, skip_if_finished)
 
 
 @dataclass
@@ -82,20 +82,27 @@ def grpo_loss(logps, old_logps, ref_logps, advantages, mask, clip_eps, kl_coef):
 
 
 def grpo(cfg, on_eval=None):
-    """ trains cfg.init_from with GRPO, saves the final model, returns (model, tokenizer).
-    on_eval(row, model, tokenizer) is called at every evaluation, as in pretrain """
+    """ the grpo command: trains the model saved at cfg.init_from with GRPO and returns (model, tokenizer).
+    on_eval is as in train_grpo """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
-    done = skip_if_finished(cfg, device)
-    if done:
-        return done
+    if skip_if_finished(cfg):
+        return load_checkpoint(cfg.out_path, device)[:2]
     check_init_from(cfg.init_from)
     model, tokenizer, _ = load_checkpoint(cfg.init_from, device, dropout=cfg.dropout)
-    ref_model, ref_tokenizer, _ = load_checkpoint(cfg.ref_from or cfg.init_from, device, dropout=0.0)
-    if ref_tokenizer.to_dict() != tokenizer.to_dict():
-        raise ValueError("the reference model's tokenizer differs from the policy's, so their "
-                         "log-probabilities can't be compared")
-    ref_model.eval().requires_grad_(False)
+    ref_model = load_reference(cfg.ref_from or cfg.init_from, tokenizer, device)
+    train_grpo(cfg, model, tokenizer, device, on_eval, ref_model)
+    return model, tokenizer
+
+
+def train_grpo(cfg, model, tokenizer, device, on_eval=None, ref_model=None):
+    """ the training loop of GRPO. Saves the final model to cfg.out_path and returns the checkpoint's metadata.
+    ref_model is the frozen reference of the KL penalty; None is the model as it is before training.
+    on_eval(row, model, tokenizer) is called at every evaluation with the metrics just logged """
+    if cfg.dropout is not None:
+        model.set_dropout(cfg.dropout)
+    model.train()
+    ref_model = freeze_reference(model, ref_model)
     scaler = setup_precision(cfg, device, model, ref_model)
     suite = TaskSuite(load_text(cfg.corpus_path), phrasings=cfg.phrasings)
     eval_set = suite.eval_set(cfg.eval_per_task, eval_tasks(cfg.tasks)) if cfg.eval_per_task else []
@@ -169,8 +176,8 @@ def grpo(cfg, on_eval=None):
             stats['closed_think'] = sum(THINK in t and END_THINK in t.split(THINK, 1)[1] for t in texts) / len(texts)
         train_stats.append(stats)
 
-    save_checkpoint(cfg.out_path, model, tokenizer, {'stage': 'grpo', 'iter': cfg.max_iters, **metrics,
-                                                     'config': to_dict(cfg), 'finished': True})
+    meta = {'stage': 'grpo', 'iter': cfg.max_iters, **metrics, 'config': to_dict(cfg), 'finished': True}
+    save_checkpoint(cfg.out_path, model, tokenizer, meta)
     clear_state(cfg.out_path)
     print(f"saved model to {cfg.out_path}")
-    return model, tokenizer
+    return meta

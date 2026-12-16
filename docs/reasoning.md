@@ -4,12 +4,17 @@
 
 With `reasoning: true`, [SFT](chat_pipeline.md) teaches the model to work out math problems step by step, between `<|think|>` and `<|/think|>`, before it answers:
 
-```bash
-python -m charlm chat --model checkpoints/example/sft_reasoning.pt "What is 386 * 7?"
-# [thinking: 6*7=42+0=42 A=2, 8*7=56+4=60 A=02, 3*7=21+6=27 A=2702 => 2702] 2702
-python -m charlm chat --model checkpoints/example/sft_reasoning.pt "Adam has 12 apples to divide equally among 3 friends. How many each?"
-# [thinking: 12/3: 01/3=0 r1 A=0, 12/3=4 r0 A=04 => 4] 4
+```python
+from charlm import pipeline
+
+ask = pipeline("chat", "checkpoints/example/sft_reasoning.pt")
+ask("What is 386 * 7?")                         # '2702'
+ask("What is 386 * 7?", return_reasoning=True)  # ('6*7=42+0=42 A=2, 8*7=56+4=60 A=02, 3*7=21+6=27 A=2702 => 2702', '2702')
+ask("Adam has 12 apples to divide equally among 3 friends. How many each?", return_reasoning=True)
+# ('12/3: 01/3=0 r1 A=0, 12/3=4 r0 A=04 => 4', '4')
 ```
+
+To teach this to a model of your own, set `args.reasoning = True` on the `SFTConfig` of an [`SFTTrainer`](chat_pipeline.md#running-it). From the command line, `python -m charlm chat --model checkpoints/example/sft_reasoning.pt "What is 386 * 7?"` prints the reasoning as `[thinking: ...]` before the answer.
 
 **Contents:** [Reasoning tokens](#reasoning-tokens) · [With and without the scratchpad](#with-and-without-the-scratchpad) · [Giving GRPO and DPO something to learn](#giving-grpo-and-dpo-something-to-learn)
 
@@ -35,7 +40,7 @@ The tokens are appended after the existing ones, so a model without them (like `
 
 ## With and without the scratchpad
 
-Does writing out the steps help a 1.8M-parameter model do arithmetic? To find out, two SFT runs start from the same `base.pt`, with the same 100,000 examples of nine tasks (`reverse`, `uppercase`, `spell`, `length` and the math tasks `add`, `sub`, `mul`, `div`, `word`), the same 5,000 steps and the same batch size. The only difference is the replies to the math tasks: the plain model answers directly, the reasoning model first writes the [scratchpad](#reasoning-tokens). Both then get 300 steps of GRPO on the five math tasks (16 prompts x 8 replies). The plain model is its own run on the nine tasks, not the example `sft.pt` (which trained on five tasks and scores 13% on addition). Accuracy on 500 held-out prompts per task:
+Does writing out the steps help a 1.8M-parameter model do arithmetic? To find out, two SFT runs start from the same `base.pt`, with the same 100,000 examples of nine tasks (`reverse`, `uppercase`, `spell`, `length` and the math tasks `add`, `sub`, `mul`, `div`, `word`), the same 5,000 steps and the same batch size. The only difference is the replies to the math tasks: the plain model answers directly, the reasoning model first writes the [scratchpad](#reasoning-tokens). Both then get 300 steps of GRPO on the five math tasks (16 prompts x 8 replies). The plain model is its own run on the nine tasks, not the example `sft.pt` (which trained on five tasks and scores 13% on addition). Accuracy on 500 held-out prompts per task, from these commands:
 
 ```bash
 python -m charlm sft  --config configs/reasoning/sft_reasoning.json   # ~65 min on 2 CPU cores

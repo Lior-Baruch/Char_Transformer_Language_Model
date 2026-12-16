@@ -1,4 +1,5 @@
-"""Downloading and cleaning larger text corpora for pretraining (python -m charlm prepare-data --help).
+"""Downloading and cleaning larger text corpora for pretraining: load_dataset('wikitext2'), or
+python -m charlm prepare-data --help.
 
     tinystories       ~2.7M short stories in simple English, written by GPT-4 (TinyStoriesV2, ~2.2 GB).
                       A small model learns to write coherent stories from it, far beyond what 1 MB allows
@@ -164,8 +165,9 @@ def _copy(stream, writer, **source):
             return
 
 
-def prepare(source, out=None, files=(), url=None, max_chars=None, force=False):
-    """ download (or read) a corpus, normalize it and write it to out; returns the path written.
+def load_dataset(source, out=None, files=(), url=None, max_chars=None, force=False):
+    """ download (or read) a corpus, normalize it and write it to out; returns the path of the text file, which
+    is what a data_path option takes. A corpus that is already there is not downloaded again.
     source: one of SOURCES or 'files'. url overrides the source's download address. max_chars stops early,
     e.g. to try a pipeline on part of TinyStories """
     if source == 'files':
@@ -191,7 +193,7 @@ def prepare(source, out=None, files=(), url=None, max_chars=None, force=False):
         with open(meta_path) as f:
             saved = json.load(f)
         if {k: saved.get(k) for k in meta} == meta and saved.get('chars') == os.path.getsize(out):
-            print(f"{out} is already prepared ({saved['chars']:,} characters); skipping (--force redoes it)")
+            print(f"{out} is already prepared ({saved['chars']:,} characters); skipping (force redoes it)")
             return out
 
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)

@@ -489,26 +489,26 @@ def test_data_files_directories_and_fast_encoding(tmp_path):
 
 
 def test_prepare_data_normalizes_and_skips_prepared_files(tmp_path):
-    from charlm.datasets import normalize, prepare
+    from charlm.datasets import load_dataset, normalize
     assert normalize('Café “yes” — ½\tcup…\x07') == 'Cafe "yes" - 1/2 cup...'
     book = tmp_path / 'book.txt'
     book.write_text('Title\n*** START OF THE PROJECT GUTENBERG EBOOK X ***\n\n\nTo be ’tis\n'
                     '*** END OF THE PROJECT GUTENBERG EBOOK X ***\nlicense\n', encoding='utf-8')
     out = str(tmp_path / 'shakespeare.txt')
-    prepare('shakespeare', out, url=book.as_uri())
+    load_dataset('shakespeare', out, url=book.as_uri())
     assert open(out).read() == "To be 'tis\n"
     stories = tmp_path / 'stories.txt'
     stories.write_text('One.\n<|endoftext|>\nTwo.\n<|endoftext|>\nThree.\n')
     out = str(tmp_path / 'tinystories.txt')
-    prepare('tinystories', out, url=stories.as_uri(), max_chars=10)
+    load_dataset('tinystories', out, url=stories.as_uri(), max_chars=10)
     assert open(out).read() == 'One.\n\n'
     mtime = os.path.getmtime(out)
-    prepare('tinystories', out, url=stories.as_uri(), max_chars=10)  # already prepared: skipped
+    load_dataset('tinystories', out, url=stories.as_uri(), max_chars=10)  # already prepared: skipped
     assert os.path.getmtime(out) == mtime
-    prepare('tinystories', out, url=stories.as_uri())  # other options: prepared again
+    load_dataset('tinystories', out, url=stories.as_uri())  # other options: prepared again
     assert open(out).read() == 'One.\n\nTwo.\n\nThree.\n'
     joined = str(tmp_path / 'joined.txt')
-    prepare('files', joined, files=[str(book), str(stories)])
+    load_dataset('files', joined, files=[str(book), str(stories)])
     assert open(joined).read().startswith('Title\n') and '\n\nOne.\n' in open(joined).read()
     cli_main(['prepare-data', 'files', '--files', str(stories), '--out', str(tmp_path / 'cli.txt')])
     assert os.path.exists(tmp_path / 'cli.json')
@@ -637,7 +637,7 @@ def test_prepare_data_rejects_truncated_downloads_and_redoes_edited_files(tmp_pa
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    from charlm.datasets import normalize, prepare
+    from charlm.datasets import load_dataset, normalize
 
     class Truncated(BaseHTTPRequestHandler):
         def do_GET(self):  # announces 1000 bytes but sends 12, as when a connection drops
@@ -652,19 +652,19 @@ def test_prepare_data_rejects_truncated_downloads_and_redoes_edited_files(tmp_pa
     threading.Thread(target=server.handle_request, daemon=True).start()
     out = tmp_path / 'stories.txt'
     with pytest.raises(IOError, match='ended early'):
-        prepare('tinystories', str(out), url=f'http://127.0.0.1:{server.server_port}/x.txt')
+        load_dataset('tinystories', str(out), url=f'http://127.0.0.1:{server.server_port}/x.txt')
     server.server_close()
     assert not out.exists() and not (tmp_path / 'stories.txt.tmp').exists()
 
     text = tmp_path / 'mine.txt'
     text.write_text('first version\n')
     joined = str(tmp_path / 'joined.txt')
-    prepare('files', joined, files=[str(text)])
+    load_dataset('files', joined, files=[str(text)])
     text.write_text('second, longer version\n')
-    prepare('files', joined, files=[str(text)])  # the input changed, so it is prepared again
+    load_dataset('files', joined, files=[str(text)])  # the input changed, so it is prepared again
     assert open(joined).read() == 'second, longer version\n'
     with pytest.raises(ValueError, match='only for'):
-        prepare('tinystories', files=[str(text)])
+        load_dataset('tinystories', files=[str(text)])
     assert normalize('⅛ cup and 3⁄4') == '1/8 cup and 3/4'
 
 

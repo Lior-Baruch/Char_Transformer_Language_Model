@@ -9,17 +9,18 @@ from .chat import sample_replies
 from .checkpoint import load_checkpoint
 from .config import load_config, to_dict
 from .data import load_text, write_jsonl
-from .datasets import SOURCES, prepare
+from .datasets import SOURCES, load_dataset
 from .dpo import DPOConfig, dpo
 from .evaluation import evaluate_tasks
 from .finetune import FinetuneConfig, finetune
 from .grpo import GRPOConfig, grpo
+from .pipelines import pipeline
 from .pretrain import PretrainConfig, pretrain
 from .reasoning import format_response, split_reply
 from .results import compare, format_table, plot_curves
 from .sft import SFTConfig, sft
 from .tasks import ALL_TASKS, CHECKABLE_TASKS, TASKS, VERIFIABLE_TASKS, TaskSuite
-from .tokenizer import END_THINK, THINK
+from .tokenizer import END_THINK, THINK, Tokenizer
 from .training import resolve_device
 
 STAGES = {
@@ -42,15 +43,12 @@ def run_stage(args):
 
 def run_generate(args):
     torch.manual_seed(args.seed)
-    model, tokenizer, _ = load_checkpoint(args.model, args.device)
-    ids = tokenizer.encode(args.prompt or '\n')
-    out = model.generate(torch.tensor([ids], device=args.device), args.max_new_tokens,
-                         temperature=args.temperature, top_k=args.top_k)
-    print(tokenizer.decode(out[0].tolist()))
+    generate = pipeline('text-generation', args.model, device=args.device)
+    print(generate(args.prompt, args.max_new_tokens, args.temperature, args.top_k))
 
 
 def run_tokenize(args):
-    _, tokenizer, _ = load_checkpoint(args.model, 'cpu')
+    tokenizer = Tokenizer.from_pretrained(args.model)
     text = ' '.join(args.text)
     ids = tokenizer.encode_text(text)
     print('|'.join(tokenizer.token_text(i) for i in ids).replace('\n', '\\n'))
@@ -131,7 +129,7 @@ def run_make_sft_data(args):
 
 def run_prepare_data(args):
     try:
-        prepare(args.source, args.out, args.files, args.url, args.max_chars, args.force)
+        load_dataset(args.source, args.out, args.files, args.url, args.max_chars, args.force)
     except ValueError as e:  # wrong arguments
         raise SystemExit(f"error: {e}")
 

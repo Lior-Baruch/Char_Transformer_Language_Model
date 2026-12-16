@@ -1,7 +1,7 @@
 """Stage 1: pretrain a base model to predict the next token of a text corpus.
 
 The text can be any .txt files (data_path) and the tokenizer char, byte or bpe (tokenizer). The training loop here,
-train_on_text, is also what finetune.py runs to continue training a model on new text.
+train_on_text, is also what continues training a model on new text (finetune.py), and what Trainer runs.
 """
 import os
 from dataclasses import dataclass, field
@@ -9,9 +9,9 @@ from typing import List, Union
 
 import torch
 
-from .checkpoint import load_checkpoint, mark_finished, save_checkpoint
+from .checkpoint import load_checkpoint, load_into, mark_finished, save_checkpoint
 from .config import to_dict
-from .data import encode_text_bytes, expand_paths, get_text_batch, read_text_bytes, text_chunks
+from .data import encode_text_bytes, expand_paths, get_text_batch, read_text_bytes
 from .model import ModelConfig, Transformer
 from .tokenizer import train_tokenizer
 from .training import (MetricsLogger, TrainConfig, clear_state, load_state, make_optimizer, metrics_path,
@@ -19,8 +19,8 @@ from .training import (MetricsLogger, TrainConfig, clear_state, load_state, make
 
 
 @dataclass
-class TextConfig(TrainConfig):
-    """ options for training on plain text, shared by pretrain and finetune """
+class TrainingArguments(TrainConfig):
+    """ options for training on plain text: what Trainer takes, and what pretrain and finetune share """
     # the text to train on: a file, a directory of .txt files, a glob pattern like "data/*.txt", or a list of these
     # (python -m charlm prepare-data downloads larger datasets)
     data_path: Union[str, List[str]] = "data/input.txt"
@@ -35,7 +35,7 @@ class TextConfig(TrainConfig):
 
 
 @dataclass
-class PretrainConfig(TextConfig):
+class PretrainConfig(TrainingArguments):
     out_path: str = "checkpoints/base.pt"
     tokenizer: str = "char"  # char, byte or bpe (see tokenizer.py)
     vocab_size: int = 1024  # how many tokens a bpe tokenizer learns (char and byte tokenizers have a fixed size)
@@ -82,24 +82,26 @@ def chars_per_token(tokenizer, data, sample=1_000_000):
 
 
 def pretrain(cfg, on_eval=None):
-    """ trains a new model (and tokenizer) on cfg.data_path, keeps the checkpoint with the lowest val loss,
-    returns (model, tokenizer). on_eval(row, model, tokenizer) is called at every evaluation with the metrics
-    just logged, e.g. to draw them while the model trains (see notebook.py) """
+    """ the pretrain command: builds the tokenizer and the model that cfg describes, trains them on cfg.data_path
+    and returns (model, tokenizer). on_eval is as in train_on_text """
     set_seed(cfg.seed)
     device = resolve_device(cfg.device)
-    done = skip_if_finished(cfg, device)
-    if done:
-        return done
-    texts = (chunk for path in expand_paths(cfg.data_path) for chunk in text_chunks(read_text_bytes(path)))
-    tokenizer = train_tokenizer(cfg.tokenizer, texts, cfg.vocab_size)
+    if skip_if_finished(cfg):
+        return load_checkpoint(cfg.out_path, device)[:2]
+    tokenizer = train_tokenizer(cfg.tokenizer, files=cfg.data_path, vocab_size=cfg.vocab_size)
     cfg.model.vocab_size = tokenizer.vocab_size
     model = Transformer(cfg.model).to(device)
-    return train_on_text(cfg, model, tokenizer, device, stage='pretrain', on_eval=on_eval)
+    train_on_text(cfg, model, tokenizer, device, on_eval)
+    return model, tokenizer
 
 
-def train_on_text(cfg, model, tokenizer, device, stage, on_eval=None):
-    """ the training loop of pretrain and finetune: predict the next token on random windows of cfg.data_path.
-    Keeps the checkpoint with the lowest val loss and returns it as (model, tokenizer) """
+def train_on_text(cfg, model, tokenizer, device, on_eval=None):
+    """ the training loop for plain text: predict the next token on random windows of cfg.data_path.
+    Saves the checkpoint with the lowest val loss to cfg.out_path, leaves the model with those weights and returns
+    the checkpoint's metadata. on_eval(row, model, tokenizer) is called at every evaluation with the metrics just
+    logged, e.g. to draw them while the model trains (see notebook.py) """
+    stage = 'finetune' if model.trained else 'pretrain'
+    model.train()
     paths = expand_paths(cfg.data_path)
     splits = load_splits(paths, tokenizer, cfg.val_fraction, cfg.max_val_chars)
     for name, data in splits.items():
@@ -157,10 +159,10 @@ def train_on_text(cfg, model, tokenizer, device, stage, on_eval=None):
 
     mark_finished(cfg.out_path)
     clear_state(cfg.out_path)
-    model, tokenizer, _ = load_checkpoint(cfg.out_path, device)
+    meta = load_into(cfg.out_path, model, tokenizer)  # back to the best weights
     print(f"saved best model (val loss {best_val_loss:.4f} per token, {best_val_loss / ratio:.4f} per character) "
           f"to {cfg.out_path}")
     if cfg.sample_tokens:
         context = torch.tensor([tokenizer.encode('\n')], dtype=torch.long, device=device)
         print(tokenizer.decode(model.generate(context, cfg.sample_tokens)[0].tolist()))
-    return model, tokenizer
+    return meta

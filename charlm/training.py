@@ -1,5 +1,6 @@
 """Pieces shared by every training stage: config fields, device, precision, optimizer, learning-rate schedule,
 resuming and logging."""
+import copy
 import json
 import math
 import os
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 
 import torch
 
-from .checkpoint import atomic_save, is_finished, load_checkpoint
+from .checkpoint import atomic_save, load_checkpoint, load_meta
 from .config import to_dict
 
 
@@ -95,20 +96,22 @@ def changed_settings(cfg, saved):
                   if k not in IGNORED_SETTINGS and value(config, k) != value(saved, k))
 
 
-def skip_if_finished(cfg, device):
-    """ with resume=true, a stage whose checkpoint is complete (and has no state left to resume) is not run again,
+def skip_if_finished(cfg):
+    """ with resume=true, a run whose checkpoint is complete (and has no state left to resume) is not run again,
     so re-running every cell of a notebook after a disconnect never overwrites finished work.
-    returns (model, tokenizer) of the finished checkpoint, or None when the stage should run.
-    Raises an error if the finished run had different settings, rather than silently keeping its result """
-    if cfg.resume and not os.path.exists(state_path(cfg.out_path)) and is_finished(cfg.out_path):
-        model, tokenizer, meta = load_checkpoint(cfg.out_path, device)
-        changed = changed_settings(cfg, meta.get('config', {}))
-        if changed:
-            raise ValueError(f"{cfg.out_path} was finished by a run with different settings ({', '.join(changed)}); "
-                             f"delete it to train again with the new settings")
-        print(f"{cfg.out_path} is already finished; skipping (delete it, or set resume=false, to train it again)")
-        return model, tokenizer
-    return None
+    Returns whether cfg.out_path already holds the finished model. Raises an error if that run had different
+    settings, rather than silently keeping its result """
+    if not cfg.resume or os.path.exists(state_path(cfg.out_path)) or not os.path.exists(cfg.out_path):
+        return False
+    meta = load_meta(cfg.out_path)
+    if not meta.get('finished', False):
+        return False
+    changed = changed_settings(cfg, meta.get('config', {}))
+    if changed:
+        raise ValueError(f"{cfg.out_path} was finished by a run with different settings ({', '.join(changed)}); "
+                         f"delete it to train again with the new settings")
+    print(f"{cfg.out_path} is already finished; skipping (delete it, or set resume=false, to train it again)")
+    return True
 
 
 def check_init_from(path):
@@ -116,6 +119,25 @@ def check_init_from(path):
     if os.path.exists(state_path(path)):
         print(f"warning: {path} comes from an unfinished run ({state_path(path)} exists), so this stage starts "
               f"from a partly trained model; finish that run first (run it again with resume=true)")
+
+
+def load_reference(path, tokenizer, device):
+    """ the reference model of DPO and GRPO from the checkpoint at path; it must share the policy's tokenizer """
+    ref_model, ref_tokenizer, _ = load_checkpoint(path, device, dropout=0.0)
+    if ref_tokenizer.to_dict() != tokenizer.to_dict():
+        raise ValueError("the reference model's tokenizer differs from the policy's, so their "
+                         "log-probabilities can't be compared")
+    return ref_model
+
+
+def freeze_reference(model, ref_model=None):
+    """ the frozen model that DPO and GRPO compare the policy with: ref_model, or (None) a copy of the policy as
+    it is now, before training """
+    ref_model = copy.deepcopy(model) if ref_model is None else ref_model.to(model.device)
+    if ref_model.config.vocab_size != model.config.vocab_size:
+        raise ValueError("the reference model's vocabulary differs from the policy's, so their "
+                         "log-probabilities can't be compared")
+    return ref_model.eval().requires_grad_(False)
 
 
 def set_seed(seed):

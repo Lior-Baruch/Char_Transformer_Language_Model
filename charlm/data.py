@@ -74,6 +74,12 @@ def text_chunks(buf, size=1 << 22):
         start = end
 
 
+def read_texts(data_path):
+    """ the text of every file a data_path names, in pieces (see text_chunks) """
+    for path in expand_paths(data_path):
+        yield from text_chunks(read_text_bytes(path))
+
+
 def encode_text_bytes(tokenizer, buf):
     """ token ids of a text file's bytes (no special tokens) as a 1-D tensor: uint8, one byte per token, when the
     vocabulary has fewer than 256 tokens, else int32. ASCII text and a char tokenizer are encoded with
