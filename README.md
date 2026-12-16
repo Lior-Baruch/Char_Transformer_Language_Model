@@ -182,24 +182,25 @@ python -m charlm results checkpoints/example/wikitext.pt runs/wikitext_shakespea
     --data data/input.txt data/wikitext2.txt
 ```
 
-The table has that run, the same run with two lower learning rates, and `runs/char.pt` of the quick start, which was trained on Shakespeare alone. Each loss is per character, on the held-out last 10% of the text:
+The table has that run, the same run with two lower learning rates and with three times the steps, and `runs/char.pt` of the quick start, which was trained on Shakespeare alone. Each loss is per character, on the held-out last 10% of the text:
 
 | model | steps on Shakespeare | loss on Shakespeare | loss on WikiText-2 |
 |---|---|---|---|
 | the WikiText-2 model, before fine-tuning | 0 | 2.402 | **1.381** |
 | fine-tuned, `learning_rate=1e-4` | 1,000 | 1.549 | 1.764 |
 | fine-tuned, `learning_rate=3e-4` (the default) | 1,000 | 1.488 | 1.943 |
-| fine-tuned, `learning_rate=1e-3` (`finetune.json`) | 1,000 | **1.466** | 2.308 |
+| fine-tuned, `learning_rate=1e-3` (`finetune.json`) | 1,000 | 1.466 | 2.308 |
+| fine-tuned, `learning_rate=1e-3`, `max_iters=3000` | 3,000 | **1.440** | 2.794 |
 | trained on Shakespeare from scratch, `learning_rate=1e-3` | 3,000 | 1.487 | 3.218 |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/finetuning_dark.png">
-  <img alt="Line chart of validation loss per character on Tiny Shakespeare over training steps. The model fine-tuned from the WikiText-2 model starts at 2.41 before any training, falls to 1.65 within 100 steps and ends at 1.464 at step 1,000. The model trained from scratch is at 2.02 after 250 steps and 1.62 after 1,000, and its best checkpoint is 1.476 at step 3,000." src="docs/figures/finetuning.png">
+  <img alt="Line chart of validation loss per character on Tiny Shakespeare over training steps. Both fine-tuned runs start from the WikiText-2 model, at 2.41 before any training. The run of 1,000 steps falls to 1.65 within 100 steps and ends at 1.464. The run of 3,000 steps is below the model trained from scratch at every evaluation and ends at 1.428. The model trained from scratch is at 2.02 after 250 steps and 1.62 after 1,000, and its best checkpoint is 1.476 at step 3,000." src="docs/figures/finetuning.png">
 </picture>
 
 - **It starts ahead.** The WikiText-2 model has never seen a play, and its loss on Shakespeare is 2.40. But it knows English, and 100 steps bring it to 1.65, where the model trained from scratch only gets between its 750th and 1,000th step.
-- **It gets there in a third of the steps.** 1.466 after 1,000 steps, against 1.487 for the best checkpoint of the model trained from scratch, at step 3,000. Each number is a single run, so the gap of 0.02 says little by itself; the saving in steps is the result.
-- **The learning rate decides how much it forgets.** The more the model moves towards Shakespeare, the more WikiText it loses: at `1e-4` its WikiText loss rises from 1.38 to 1.76, at `1e-3` to 2.31. That is still far below the 3.22 of a model that never saw WikiText. The default, `3e-4`, is in between; set it lower to keep more of the base model and higher to fit the new text.
+- **It stays ahead.** After 1,000 steps it is at 1.466, already past the best checkpoint of the model trained from scratch (1.487, at step 3,000). Given the same 3,000 steps it reaches 1.440, and it is ahead at every evaluation on the way. Each of these is a single run.
+- **The learning rate decides how much it forgets.** The more the model moves towards Shakespeare, the more WikiText it loses: at `1e-4` its WikiText loss rises from 1.38 to 1.76, at `1e-3` to 2.31, and with three times the steps to 2.79. That is still below the 3.22 of a model that never saw WikiText. The default, `3e-4`, is in between; set it lower to keep more of the base model and higher to fit the new text.
 - **It helps most when the new text is small.** With only the first 100,000 characters of Shakespeare, a model trained from scratch starts to memorize them after 500 steps and reaches 2.25 on the held-out Shakespeare. The WikiText-2 model fine-tuned on the same 100,000 characters reaches 1.96 (2.40 before fine-tuning). Here the lower learning rates were the better ones: 1.97 at `1e-4`, 1.96 at `3e-4` and 2.10 at `1e-3`.
 
 The curves in the figure are the losses logged during training, each estimated from 50 random batches of the validation text. The table measures the whole held-out part, so its numbers differ a little. The logs of all of these runs are in `checkpoints/example/experiments/`.

@@ -14,6 +14,7 @@ configs/example/pretrain_wikitext.json:
     wikitext_bpe1024      pretrain --config W --set tokenizer=bpe vocab_size=1024
     finetune_lr1e-3       finetune --config configs/example/finetune.json
     finetune_lr3e-4, finetune_lr1e-4          the same with learning_rate=3e-4 min_lr=3e-5 (1e-4 and 1e-5)
+    finetune_long         the same with max_iters=3000 eval_interval=250
     scratch_100k          pretrain --config E --set data_path=data/shakespeare_100k.txt eval_interval=100
     finetune_100k_lr...   finetune --config configs/example/finetune.json --set data_path=data/shakespeare_100k.txt
                           and the three learning rates
@@ -71,11 +72,14 @@ def tokenizers(t):
 
 
 def finetuning(t):
-    fig, (ax,) = new_figure(t, 'Fine-tuning starts ahead and ends ahead',
+    fig, (ax,) = new_figure(t, 'Fine-tuning starts ahead and stays ahead',
                             'Validation loss per character on Tiny Shakespeare; lower is better. A dot marks the '
                             'checkpoint each run kept.')
-    legend(fig, t, ['trained from scratch', 'fine-tuned from the WikiText-2 model'], y=0.83)
-    for name, color, above in [('tokenizer_char', t['series'][0], True), ('finetune_lr1e-3', t['series'][1], False)]:
+    runs = [('trained from scratch', 'tokenizer_char', True),
+            ('fine-tuned from the WikiText-2 model, 1,000 steps', 'finetune_lr1e-3', False),
+            ('fine-tuned, 3,000 steps', 'finetune_long', False)]
+    legend(fig, t, [label for label, _, _ in runs], y=0.83)
+    for (_, name, above), color in zip(runs, t['series']):
         x, y = curve(name, skip_first=name == 'tokenizer_char')  # fine-tuning starts from a trained model
         line(ax, t, x, y, color, dot=False)
         i = best(y)
